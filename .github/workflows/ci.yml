@@ -1,0 +1,24 @@
+name: Bee OS CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: cargo +1.85.1 test --locked --manifest-path kernel/Cargo.toml
+  boot-qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.85.1 --profile minimal --target x86_64-unknown-none
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 binutils
+      - run: RUSTUP_TOOLCHAIN=1.85.1 bash tools/build-x86_64.sh
+      - run: python3 tools/boot-test.py

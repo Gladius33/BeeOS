@@ -1,0 +1,5 @@
+# Triphylax — research contract
+
+A stores immutable active reference hashes, approved signatures and public keys. B independently measures actual code and compares against A. C decides admission. No ordinary service verifies itself. A/B/C have separate cryptographic identities and key domains; signing private keys stay offline. M must independently enforce approved execution on actual physical pages, prevent writes and DMA, bind approvals to generations, and synchronize revocation before recycling. A malicious B can lie; a malicious C cannot be trusted to enforce its own decision. A/B/C alone are not a threshold vote. M and hardware/firmware form an explicit trusted computing base.
+
+Candidate hardware: x86 VMX/EPT or SVM/NPT and IOMMU, ARM64 EL2/stage-2 and SMMU. The exact platform must be qualified. Current boot stub implements none of those guarantees. A compact monitor comparator is required. Separate key protection is not a substitute for MMU protection. Distribution owners may enroll their own trust roots through authenticated recovery/update procedures.
