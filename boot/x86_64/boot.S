@@ -1064,6 +1064,17 @@ preempt_code_end:
  * 0x8000 trampoline is reserved by this laboratory profile, not a general
  * firmware allocation. No arbitrary service or device is active.
  */
+.global bee_smp_expected
+bee_smp_expected:
+.if BEE_FAULT_TEST == 6
+    mov $2,%eax
+.elseif BEE_FAULT_TEST == 7
+    mov $4,%eax
+.else
+    xor %eax,%eax
+.endif
+    ret
+
 .global bee_smp_probe
 bee_smp_probe:
 .if BEE_FAULT_TEST == 6 || BEE_FAULT_TEST == 7
@@ -1073,12 +1084,22 @@ bee_smp_probe:
     push %r13
     push %r14
     push %r15
+    /* Inputs: trusted Rust MADT IDs, BSP first, count. */
+.if BEE_FAULT_TEST == 6
+    cmp $2,%rsi
+.else
+    cmp $4,%rsi
+.endif
+    jne fault
+    mov (%rdi),%eax
+    mov %eax,ap_ids(%rip)
+    mov %rsi,ap_count(%rip)
     mov $1,%eax
     cpuid
     bt $9,%edx
     jnc fault
     shr $24,%ebx
-    test %ebx,%ebx
+    cmp ap_ids(%rip),%bl
     jne fault
     mov $0x1b,%ecx
     rdmsr
@@ -1168,21 +1189,25 @@ bee_smp_probe:
     mov $14,%r14d
 .endif
 ap_launch_next:
-    mov %r12d,%edi
+    lea ap_ids(%rip),%rax
+    movzbl (%rax,%r12),%edi
     mov $0xc500,%esi          /* directed INIT assert, level */
     call ap_send
     call ap_delay
-    mov %r12d,%edi
+    lea ap_ids(%rip),%rax
+    movzbl (%rax,%r12),%edi
     mov $0x8500,%esi          /* INIT deassert */
     call ap_send
     call ap_delay
-    mov %r12d,%edi
+    lea ap_ids(%rip),%rax
+    movzbl (%rax,%r12),%edi
     mov $0x608,%esi           /* SIPI vector 8 -> physical 0x8000 */
     call ap_send
     call ap_delay
     bt %r12,ap_ready(%rip)
     jc ap_launched
-    mov %r12d,%edi
+    lea ap_ids(%rip),%rax
+    movzbl (%rax,%r12),%edi
     mov $0x608,%esi
     call ap_send
     mov $20000000,%ecx
@@ -1208,7 +1233,8 @@ ap_launched:
     mfence
     mov $1,%r12d
 ap_shoot_next:
-    mov %r12d,%edi
+    lea ap_ids(%rip),%rax
+    movzbl (%rax,%r12),%edi
     mov $0xf1,%esi
     call ap_send
     inc %r12d
@@ -1293,15 +1319,16 @@ ap_kernel_entry:
     mov $1,%eax
     cpuid
     shr $24,%ebx
-    mov %ebx,%r12d
-    test %r12d,%r12d
-    jz fault
-.if BEE_FAULT_TEST == 6
-    cmp $1,%r12d
-.else
-    cmp $3,%r12d
-.endif
-    ja fault
+    /* Convert actual APIC ID to bounded logical stack/bitmap slot. */
+    lea ap_ids(%rip),%rax
+    mov $1,%r12d
+1:  cmp ap_count(%rip),%r12
+    jae fault
+    cmp (%rax,%r12),%bl
+    je 2f
+    inc %r12d
+    jmp 1b
+2:
     lea ap_stacks(%rip),%rsp
     mov %r12,%rax
     shl $13,%rax
@@ -1569,5 +1596,7 @@ ap_stacks: .skip 24576
 ap_ready: .skip 8
 ap_ack: .skip 8
 ap_counter: .skip 8
+ap_count: .skip 8
+ap_ids: .skip 4
 .endif
 .section .note.GNU-stack,"",@progbits
