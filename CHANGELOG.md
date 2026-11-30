@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G05 protocol model (partial)
+- Add a bounded no_std admission and retirement model: match immutable reference identity, generation, epoch and digest against B, C and independent M observations; require modeled CPU/DMA write freeze and absence of executable aliases.
+- Require exclusive CPU leases, complete CPU and DMA acknowledgement masks, successful scrub and non-overflowing generation before reuse eligibility; quarantine on timeout or failed scrub.
+- Add six host tests (including all acknowledgement subsets and orders) and a mandatory abstract guest witness in all nine QEMU boots. No signatures, real hashing, preemptive user migration, IOMMU, second-stage translation or hardware monitor claim. CI pending.
+
 ## Unreleased — Subject-oriented research direction
 - Record the Task × Subject model, optional Bee Subject Language (BSL), bounded policy IR, Triphylax trust boundaries, comparative evaluation and adoption criteria in a G05B research proposal.
 - Link the research to core consolidation and Server/Desktop/Live profiles without changing current implementation priorities or mandatory P0 gates. Documentation only; no implementation or security evidence claimed.
