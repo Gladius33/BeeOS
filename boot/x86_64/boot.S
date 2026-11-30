@@ -447,6 +447,7 @@ user_write:
 bee_domain_probe:
     cli
     push %rbx
+    mov %rdi,domain_registry(%rip)
     lea domain_a_root(%rip),%rdi
     lea domain_a_data(%rip),%rsi
     call domain_setup
@@ -493,6 +494,8 @@ bee_domain_probe:
     lea idt+2048(%rip),%rdi
     call user_gate
     movq $0,user_tss+36(%rip)
+    movq $0,domain_registry(%rip)
+    movq $0,domain_current_root(%rip)
     mov $1,%eax
     pop %rbx
     ret
@@ -546,16 +549,20 @@ domain_run:
     mov %rdi,domain_current_root(%rip)
     mov %rsi,domain_own(%rip)
     mov %rdx,domain_peer(%rip)
+    push %rdi
+    push %rsi
+    push %rdx
+    mov %rdi,%rsi
+    mov domain_registry(%rip),%rdi
+    call bee_domain_activate
+    pop %rdx
+    pop %rsi
+    pop %rdi
+    test %rax,%rax
+    jz fault
+    mov %rax,%r11
     mov %rdx,%rbx
     mov (%rsi),%r10
-    /* Fixed per-root capability namespace. Local slot 1, generation 1.
-     * Namespace is derived from trusted CR3, never a user-supplied owner. */
-    lea domain_a_root(%rip),%rax
-    mov $0x1000101,%r11d
-    cmp %rax,%rdi
-    je 1f
-    mov $0x2000101,%r11d
-1:  mov %r11,domain_cap(%rip)
     movq $0,domain_phase(%rip)
     mov %rdi,%cr3
     pushq $0x23
@@ -649,20 +656,27 @@ domain_syscall:
     jne fault
     cmpq $0x203000,24(%rsp)
     jne fault
-    cmp domain_cap(%rip),%r11
-    jne domain_bad_cap
-    cmp $0x200000,%rdi
-    jb domain_bad_span
-    cmp $0x201000,%rdi
-    jae domain_bad_span
-    test %rsi,%rsi
-    jz domain_bad_span
-    cmp $4096,%rsi
-    ja domain_bad_span
-    lea (%rdi,%rsi),%rax
-    cmp $0x201000,%rax
-    ja domain_bad_span
-    cmpq $6,domain_phase(%rip)
+    /* Rust validates the namespace and full span before dereference.
+     * The CPL3 frame is 40 bytes; three pushes align the SysV call. */
+    push %rdi
+    push %rsi
+    push %r11
+    mov %rsi,%r8
+    mov %rdi,%rcx
+    mov %r11,%rdx
+    mov %rax,%rsi
+    mov domain_registry(%rip),%rdi
+    call bee_domain_authorize
+    pop %r11
+    pop %rsi
+    pop %rdi
+    cmp $-2,%rax
+    je domain_bad_cap
+    cmp $-1,%rax
+    je domain_bad_span
+    test %rax,%rax
+    jne fault
+    cmpq $7,domain_phase(%rip)
     jne fault
     lea domain_valid_return(%rip),%rax
     cmp %rax,(%rsp)
@@ -682,18 +696,29 @@ domain_syscall:
     mov %ax,%ds
     mov %ax,%es
     mov domain_resume_rsp(%rip),%rsp
+    sub $8,%rsp
+    mov domain_registry(%rip),%rdi
+    mov domain_current_root(%rip),%rsi
+    call bee_domain_deactivate
+    add $8,%rsp
+    cmp $1,%rax
+    jne fault
     ret
 domain_bad_cap:
     cmpq $4,domain_phase(%rip)
-    jne fault
+    jne 1f
     lea domain_forged_return(%rip),%rax
-    cmp %rax,(%rsp)
+    jmp 2f
+1:  cmpq $5,domain_phase(%rip)
+    jne fault
+    lea domain_stale_return(%rip),%rax
+2:  cmp %rax,(%rsp)
     jne fault
     incq domain_phase(%rip)
     mov $-2,%rax
     iretq
 domain_bad_span:
-    cmpq $5,domain_phase(%rip)
+    cmpq $6,domain_phase(%rip)
     jne fault
     lea domain_invalid_return(%rip),%rax
     cmp %rax,(%rsp)
@@ -722,14 +747,24 @@ domain_guard:
     mov 0x201000,%rax
 domain_forged_call:
     /* Present the other domain's handle with an otherwise valid span. */
-    xor $0x3000000,%r11d
+    xor $3,%r11
     mov $0x200000,%edi
     mov $8,%esi
     int $0x80
 domain_forged_return:
     cmp $-2,%rax
     jne domain_user_fail
-    xor $0x3000000,%r11d
+    xor $3,%r11
+    movabs $0x100000000,%rax
+    sub %rax,%r11           /* previous generation */
+    mov $0x200000,%edi
+    mov $8,%esi
+    int $0x80
+domain_stale_return:
+    cmp $-2,%rax
+    jne domain_user_fail
+    movabs $0x100000000,%rax
+    add %rax,%r11
 domain_invalid_call:
     mov $0x200fff,%edi
     mov $8,%esi
@@ -1492,6 +1527,7 @@ user_phase: .skip 8
 
 /* Dedicated static lab pages; no general physical allocator integration. */
 .balign 4096
+.global domain_a_root,domain_b_root,domain_a_data,domain_b_data
 domain_a_root: .skip 20480
 domain_b_root: .skip 20480
 domain_a_data: .skip 4096
@@ -1508,7 +1544,7 @@ domain_current_root: .skip 8
 domain_own: .skip 8
 domain_peer: .skip 8
 domain_phase: .skip 8
-domain_cap: .skip 8
+domain_registry: .skip 8
 
 .balign 16
 preempt_ctx_a: .skip 160

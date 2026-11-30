@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04B.2b
+- Add a bounded Rust domain registry, trusted root-derived read authorization, checked span, generation-tagged handles, physical-range overlap checks and permanent quarantine on failed scrub or generation exhaustion.
+- Run both CPL3 domains twice, reject foreign and stale-generation handles in the actual syscall entry, switch back to base CR3 before wiping and verifying all private pages and page tables, then reprovision the reserved slots.
+- Add six host tests and require BEE:LIFECYCLE:PASS in each valid-map QEMU case; general frame-backed allocation, arbitrary service loading, SMP lifecycle and monitor enforcement remain open. CI pending.
+
 ## Unreleased — G04C.1
 - Add explicit 2/4-vCPU QEMU images: directed xAPIC INIT/SIPI, original real-to-long-mode AP trampoline, distinct AP stacks, atomic ready/counter witnesses and IPI-driven acknowledged TLB invalidation after a replacement mapping.
 - Preserve six previous boots, require BEE:SMP:SHOOTDOWN:PASS only in the two new boots. Fixed laboratory APIC topology and reserved low trampoline; no general firmware discovery, scheduler, frame reuse or hardware qualification. CI pending.

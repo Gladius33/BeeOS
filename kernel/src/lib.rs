@@ -5,6 +5,8 @@
 mod memory;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod runtime;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod domain;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -104,7 +106,11 @@ mod boot {
         fn bee_fault_probe();
         fn bee_timer_probe() -> u64;
         fn bee_user_probe() -> u64;
-        fn bee_domain_probe() -> u64;
+        fn bee_domain_probe(domains: *mut domain::Domains) -> u64;
+        static domain_a_root: u8;
+        static domain_b_root: u8;
+        static domain_a_data: u8;
+        static domain_b_data: u8;
         fn bee_preempt_probe() -> u64;
         fn bee_smp_probe() -> u64;
         static task_stack_a: u8;
@@ -291,6 +297,50 @@ mod boot {
         }
         ra==3 && sb==2 && rt.dispatch().is_none() && protections_ok()
     }
+    // Single BSP, IRQs masked, no APs launched and no untrusted DMA.
+    // The local registry stays live across the supervisor entry calls.
+    #[no_mangle]
+    unsafe extern "C" fn bee_domain_activate(d: *mut domain::Domains, root: u64) -> u64 {
+        unsafe { d.as_mut() }.and_then(|d| d.activate(root)).unwrap_or(0)
+    }
+    #[no_mangle]
+    unsafe extern "C" fn bee_domain_authorize(d: *const domain::Domains, root: u64, cap:u64, ptr:u64,len:u64)->i64 {
+        unsafe { d.as_ref() }.map_or(-2, |d|d.authorize_read(root,cap,ptr,len))
+    }
+    #[no_mangle]
+    unsafe extern "C" fn bee_domain_deactivate(d: *mut domain::Domains,root:u64)->u64 {
+        u64::from(unsafe { d.as_mut() }.is_some_and(|d|d.deactivate(root)))
+    }
+    fn domain_self_test()->bool {
+        use domain::{Domains,Layout};
+        let mut d=Domains::new();
+        let a=Layout{root:core::ptr::addr_of!(domain_a_root) as u64,data:core::ptr::addr_of!(domain_a_data) as u64};
+        let b=Layout{root:core::ptr::addr_of!(domain_b_root) as u64,data:core::ptr::addr_of!(domain_b_data) as u64};
+        let mut previous=[0;2];
+        for _ in 0..2 {
+            let Some(ha)=d.provision(a) else{return false;};
+            let Some(hb)=d.provision(b) else{return false;};
+            if ha==previous[0] || hb==previous[1] {return false;}
+            if unsafe{bee_domain_probe(&mut d)}!=1 || !protections_ok() {return false;}
+            // No PCID or global domain mapping: switching to base CR3
+            // invalidates old translations on this sole active CPU.
+            let cr4:u64;
+            unsafe {asm!("mov {}, cr4",out(reg) cr4,options(nomem,nostack,preserves_flags));}
+            if cr4&(1<<17)!=0 {return false;}
+            let scrub=|layout:Layout| {
+                for (addr,pages) in [(layout.root,5),(layout.data,2)] {
+                    for i in 0..pages*512 {
+                        unsafe {core::ptr::write_volatile((addr as *mut u64).add(i),0);}
+                    }
+                    if !(0..pages*512).all(|i|unsafe{core::ptr::read_volatile((addr as *const u64).add(i))==0}) {return false;}
+                }
+                true
+            };
+            if !d.release(ha,scrub) || !d.release(hb,scrub) {return false;}
+            previous=[ha,hb];
+        }
+        protections_ok()
+    }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
         line(b"BEE:RUST64");
@@ -330,10 +380,11 @@ mod boot {
             line(b"BEE:FAIL"); finish(false);
         }
         line(b"BEE:RING3:PASS");
-        if unsafe { bee_domain_probe() } != 1 || !protections_ok() {
+        if !domain_self_test() {
             line(b"BEE:FAIL"); finish(false);
         }
         line(b"BEE:DOMAINS:PASS");
+        line(b"BEE:LIFECYCLE:PASS");
         if unsafe { bee_preempt_probe() } != 1 || !protections_ok() {
             line(b"BEE:FAIL"); finish(false);
         }

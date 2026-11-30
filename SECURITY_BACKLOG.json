@@ -26,7 +26,8 @@
         "G04B.1 merged f5710d4; post-merge CI 46434713564 passed; fixed CPL3 witness only",
         "G04B.2a merged d555935; post-merge CI 46454486775 passed; fixed two-domain witness only",
         "G04B.3a merged 5013031; post-merge CI 46454941481 passed; fixed timer integer context witness",
-        "G04B.3b/G04B.2b partial merged 7dde0dc; PR CI 46455246630 passed; legacy x87/SSE state and root-bound capability check; not closure evidence"
+        "G04B.3b/G04B.2b partial merged 7dde0dc; PR CI 46455246630 passed; legacy x87/SSE state and root-bound capability check; not closure evidence",
+        "G04B.2b proposed: Rust registry, actual CR3-derived syscall authorization, stale and foreign handles, bounded slot reuse after verified scrub; CI pending; no closure"
       ]
     },
     {
@@ -51,7 +52,7 @@
         "Timeout and nonresponsive CPU tests fail closed; concurrency model and repeatable stress runs"
       ],
       "evidence": [
-        "G04C.1 proposed: fixed 2/4-vCPU xAPIC AP startup, private AP stacks, atomic progress and IPI-acknowledged TLB replacement witness; CI pending; no frame reuse or closure evidence"
+        "G04C.1 merged cf57a2c; PR CI 46456034504 passed; 2/4-vCPU xAPIC AP startup and IPI-acknowledged TLB replacement witness; no frame reuse or closure evidence"
       ]
     },
     {
