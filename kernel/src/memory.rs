@@ -148,6 +148,15 @@ mod tests {
     fn full() -> Vec<u8> {
         let mut v = Vec::new(); push(&mut v, 0, 0x800000, 1); v
     }
+    #[test] fn mmio_ram_overlap_denied() {
+        let mut v=full(); push(&mut v,0x200000,4096,2);
+        let m=MemoryMap::parse(&v).unwrap();
+        assert!(!m.excludes_usable(0x200000,4096));
+        assert!(!m.excludes_usable(0x7ff000,8192));
+        assert!(m.excludes_usable(0xfed90000,4096));
+        assert!(!m.excludes_usable(u64::MAX,2));
+        assert!(!m.excludes_usable(0,0));
+    }
     #[test] fn malformed_maps_fail_closed() {
         assert!(MemoryMap::parse(&[]).is_err());
         let v = full();
