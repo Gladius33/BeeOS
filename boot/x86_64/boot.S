@@ -1248,6 +1248,7 @@ ap_launched:
      * trusted kernel work, then the BSP joins as logical CPU zero. */
     lock orq $1,ap_work_go(%rip)
     xor %edi,%edi
+    lea scratch_pt+128(%rip),%rsi
     call bee_smp_worker
     cmp $1,%rax
     jne fault
@@ -1259,6 +1260,15 @@ ap_wait_work:
     loop ap_wait_work
     jmp fault
 ap_work_complete:
+    /* All CPU-local temporary leaves must have been removed. */
+    cmpq $0,scratch_pt+128(%rip)
+    jne fault
+    lea ap_root+16384+128(%rip),%rax
+    mov $4,%ecx
+1:  cmpq $0,(%rax)
+    jne fault
+    add $8,%rax
+    loop 1b
     /* Every AP primed its TLB with the old R/NX translation. Publish a
      * new leaf and send each AP an IPI. Do not reuse the old frame.
      */
@@ -1486,6 +1496,8 @@ ap_guard_ist_resume:
     loop 1b
     jmp fault
 2:  mov %r12,%rdi
+    lea ap_root+16384+128(%rip),%rsi
+    lea (%rsi,%r12,8),%rsi
     call bee_smp_worker
     cmp $1,%rax
     jne fault
