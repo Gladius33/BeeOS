@@ -1,9 +1,9 @@
 {
-  "milestone": "G04C.1",
+  "milestone": "G04B.2b/G04C.1",
   "status": "proposed",
-  "source_baseline": "G04B extended state/scoped capabilities merged 7dde0dc; PR CI 46455246630 passed; G04B.3a post-merge CI 46454941481 passed",
-  "next": "G04C general ACPI topology discovery, per-CPU runtime and TSS/IST, SMP scheduling and revocation stress; G04B dynamic domain lifecycle/ABI remains required",
-  "security_claim": "fixed QEMU 2/4-vCPU AP startup and acknowledged TLB replacement witness, no general SMP or frame reuse guarantee",
+  "source_baseline": "G04C.1 merged cf57a2c; PR CI 46456034504 passed; G04B extended state post-merge CI 46455500112 passed",
+  "next": "G04C general ACPI topology discovery, per-CPU runtime and TSS/IST, SMP scheduling and revocation stress; dynamic frame-backed loading and full capability ABI remain required",
+  "security_claim": "bounded BSP domain lifecycle with verified scrub and generation handles in fixed CPL3 probes; fixed QEMU SMP witness; no arbitrary services or privileged monitor",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }
