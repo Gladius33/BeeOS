@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G04B.2a
+- Add two separate CR3 roots with private RW/NX data and stacks at identical virtual addresses, shared RX probe code and absent user guard pages.
+- Require precise cross-domain read/write/execute and guard faults on IST1, and reject a boundary-crossing syscall read before dereference.
+- Require both domains to complete with unchanged peer data and restore the original root and gates; add a mandatory guest marker without dropping existing tests.
+- Fixed single-CPU witness only; full syscall ABI, arbitrary service loading, kernel monitor isolation, SMP and DMA remain open. CI pending.
+
 ## Unreleased — G04B.1
 - Add fixed ring-3 execution witness using TSS RSP0 and DPL3 interrupt gate.
 - Require precise user #GP for CLI and #PF for supervisor page read and user RX write; restore supervisor-only mapping and prior gates.
