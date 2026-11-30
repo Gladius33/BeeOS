@@ -9,6 +9,8 @@ mod runtime;
 mod domain;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod acpi;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod smp_work;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -370,6 +372,11 @@ mod boot {
         }
         true
     }
+    static SMP_WORK:smp_work::Work=smp_work::Work::new();
+    #[no_mangle]
+    extern "C" fn bee_smp_worker(slot:usize)->u64 {
+        u64::from(SMP_WORK.worker(slot))
+    }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
         line(b"BEE:RUST64");
@@ -425,8 +432,10 @@ mod boot {
             let Ok(t)=acpi::discover(&mut firmware_read,bsp) else {line(b"BEE:ACPI:REJECT");finish(false);};
             if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
             line(b"BEE:ACPI:MADT:PASS");
-            if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() {line(b"BEE:FAIL");finish(false);}
+            if !SMP_WORK.prepare(t.count) {line(b"BEE:FAIL");finish(false);}
+            if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() || !SMP_WORK.verify() {line(b"BEE:FAIL");finish(false);}
             line(b"BEE:SMP:CPU_LOCAL:PASS");
+            line(b"BEE:SMP:WORK_IPC:PASS");
             line(b"BEE:SMP:SHOOTDOWN:PASS");
         }
         unsafe { bee_fault_probe(); }
