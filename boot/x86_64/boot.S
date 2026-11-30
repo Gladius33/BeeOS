@@ -716,6 +716,228 @@ domain_user_fail:
     ud2
 .balign 4096
 
+
+/* G04B.3a: fixed two-domain timer preemption witness.
+ * Complete integer context (15 GPRs + five-word CPL3 IRET frame).
+ * FPU/SIMD is deliberately unavailable (CR0.TS, fail-closed #NM).
+ * No arbitrary user loader or kernel preemption; BSP, legacy PIT only.
+ */
+.global bee_preempt_probe
+bee_preempt_probe:
+    cli
+    push %rbx
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp,preempt_return_rsp(%rip)
+    mov %cr0,%rax
+    mov %rax,preempt_saved_cr0(%rip)
+    lea domain_a_root(%rip),%rdi
+    lea domain_a_data(%rip),%rsi
+    call domain_setup
+    lea domain_a_root(%rip),%rdi
+    call preempt_map_code
+    lea domain_b_root(%rip),%rdi
+    lea domain_b_data(%rip),%rsi
+    call domain_setup
+    lea domain_b_root(%rip),%rdi
+    call preempt_map_code
+    movq $0x1234,domain_a_data(%rip)
+    movq $0x5678,domain_b_data(%rip)
+    movq $0,domain_a_data+8(%rip)
+    movq $0,domain_b_data+8(%rip)
+    lea preempt_ctx_a(%rip),%rdi
+    mov $40,%ecx
+    xor %eax,%eax
+    rep stosq
+    lea preempt_ctx_a(%rip),%rdi
+    call preempt_init_frame
+    lea preempt_ctx_b(%rip),%rdi
+    call preempt_init_frame
+    movq $0,preempt_current(%rip)
+    movq $0,preempt_ticks(%rip)
+    lea preempt_irq(%rip),%rax
+    lea idt+512(%rip),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    /* Reprogram PIT mode 2, divisor 11932. PIC was remapped earlier. */
+    mov $0x34,%al
+    outb %al,$0x43
+    mov $0x9c,%al
+    outb %al,$0x40
+    mov $0x2e,%al
+    outb %al,$0x40
+    mov $0xfe,%al
+    outb %al,$0x21
+    mov %cr0,%rax
+    or $8,%rax
+    mov %rax,%cr0
+    lea domain_a_root(%rip),%rax
+    mov %rax,%cr3
+    lea preempt_ctx_a(%rip),%rsp
+    jmp preempt_restore
+
+preempt_map_code:
+    lea domain_code(%rip),%rax
+    shr $12,%rax
+    andq $-5,12288(%rdi,%rax,8)
+    lea preempt_code(%rip),%rax
+    shr $12,%rax
+    orq $4,12288(%rdi,%rax,8)
+    ret
+
+preempt_init_frame:
+    lea preempt_code(%rip),%rax
+    mov %rax,120(%rdi)
+    movq $0x1b,128(%rdi)
+    movq $0x202,136(%rdi)
+    movq $0x203000,144(%rdi)
+    movq $0x23,152(%rdi)
+    ret
+
+preempt_irq:
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %rbp
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    cld
+    cmpq $0x1b,128(%rsp)
+    jne fault
+    cmpq $0x23,152(%rsp)
+    jne fault
+    mov 144(%rsp),%rax
+    cmp $0x202000,%rax
+    jb fault
+    cmp $0x203000,%rax
+    ja fault
+    mov 120(%rsp),%rax
+    lea preempt_code(%rip),%rcx
+    cmp %rcx,%rax
+    jb fault
+    lea preempt_code_end(%rip),%rcx
+    cmp %rcx,%rax
+    jae fault
+    mov %cr3,%rax
+    cmpq $0,preempt_current(%rip)
+    jne preempt_from_b
+    lea domain_a_root(%rip),%rcx
+    cmp %rcx,%rax
+    jne fault
+    lea preempt_ctx_a(%rip),%rdi
+    lea preempt_ctx_b(%rip),%r8
+    lea domain_b_root(%rip),%r9
+    jmp preempt_save
+preempt_from_b:
+    cmpq $1,preempt_current(%rip)
+    jne fault
+    lea domain_b_root(%rip),%rcx
+    cmp %rcx,%rax
+    jne fault
+    lea preempt_ctx_b(%rip),%rdi
+    lea preempt_ctx_a(%rip),%r8
+    lea domain_a_root(%rip),%r9
+preempt_save:
+    mov %rsp,%rsi
+    mov $20,%ecx
+    rep movsq
+    mov $0x20,%al
+    outb %al,$0x20
+    incq preempt_ticks(%rip)
+    cmpq $8,preempt_ticks(%rip)
+    je preempt_finish
+    xorq $1,preempt_current(%rip)
+    mov %r9,%cr3
+    mov %r8,%rsp
+preempt_restore:
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rbp
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    iretq
+
+preempt_finish:
+    mov $0xff,%al
+    outb %al,$0x21
+    lea pml4(%rip),%rax
+    mov %rax,%cr3
+    mov preempt_saved_cr0(%rip),%rax
+    mov %rax,%cr0
+    mov preempt_return_rsp(%rip),%rsp
+    lea timer_irq(%rip),%rax
+    lea idt+512(%rip),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    cmpq $0x1234,domain_a_data(%rip)
+    jne fault
+    cmpq $0x5678,domain_b_data(%rip)
+    jne fault
+    cmpq $0,domain_a_data+8(%rip)
+    je fault
+    cmpq $0,domain_b_data+8(%rip)
+    je fault
+    /* Both saved integer contexts carry their distinct private tokens. */
+    cmpq $0x1234,preempt_ctx_a+104(%rip) /* RBX */
+    jne fault
+    cmpq $0x5678,preempt_ctx_b+104(%rip)
+    jne fault
+    mov $1,%eax
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
+    ret
+
+.balign 4096
+preempt_code:
+    mov $0x200000,%edi
+    mov (%rdi),%rbx
+    mov %rbx,%r12
+    not %r12
+preempt_loop:
+    cmp (%rdi),%rbx
+    jne preempt_user_fail
+    mov %r12,%rax
+    not %rax
+    cmp %rbx,%rax
+    jne preempt_user_fail
+    push %rbx
+    pop %r13
+    cmp %rbx,%r13
+    jne preempt_user_fail
+    incq 8(%rdi)
+    pause
+    jmp preempt_loop
+preempt_user_fail:
+    ud2
+preempt_code_end:
+.balign 4096
+
 /* Separate test images; arm only immediately before the deliberate access. */
 .global bee_fault_probe
 bee_fault_probe:
@@ -859,4 +1081,12 @@ domain_current_root: .skip 8
 domain_own: .skip 8
 domain_peer: .skip 8
 domain_phase: .skip 8
+
+.balign 16
+preempt_ctx_a: .skip 160
+preempt_ctx_b: .skip 160
+preempt_return_rsp: .skip 8
+preempt_saved_cr0: .skip 8
+preempt_current: .skip 8
+preempt_ticks: .skip 8
 .section .note.GNU-stack,"",@progbits
