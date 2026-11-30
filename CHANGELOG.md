@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — G03
+- Copy bounded Multiboot memory map before sparse paging; reject unsupported boot metadata and loaded modules.
+- Parse variable-length descriptors with checked bounds and arithmetic; non-usable overlaps override usable RAM.
+- Add a bounded frame ownership ledger (2–4 MiB), owner and generation checks, non-executable data rights, quarantine and retirement on failed scrub.
+- Add a synchronous RW/NX scratch mapping, invalidate on map/unmap, zero and verify real guest pages on allocation and release.
+- Add host regression tests and an independent malformed-map QEMU boot; preserve all G02 fault tests.
+
 ## Unreleased — G02
 - Require NX and enable CR0.WP before paging; map only the image with 4 KiB supervisor pages.
 - Validate actual CR3/CR0/EFER and all four table levels from Rust.
