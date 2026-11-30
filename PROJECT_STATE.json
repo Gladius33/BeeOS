@@ -13,5 +13,15 @@
     "C02 consolidated Bee Core baseline",
     "E01 Server and E02 Desktop/E03 Live profiles",
     "E04 unified scripting environment on native ABI foundations"
-  ]
+  ],
+  "subject_oriented_research": {
+    "milestone": "G05B",
+    "status": "documented-research-proposal",
+    "document": "docs/architecture/subject-oriented-programming.md",
+    "dependencies": [
+      "G05A hardware enforcement foundations",
+      "G05 Triphylax authority separation"
+    ],
+    "adoption_gate": "C01 comparative evaluation; optional, no new P0 closure evidence"
+  }
 }
