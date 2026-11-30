@@ -1,9 +1,9 @@
 {
-  "milestone": "G04C.2",
+  "milestone": "G04C.3",
   "status": "proposed",
-  "source_baseline": "G04B.2b merged 5fa6b72; post-merge CI 46456998422 passed; G04C.1 post-merge CI 46456404547 passed",
-  "next": "G04C per-CPU GDT/TSS/IST, concurrent scheduling and revocation stress; dynamic frame-backed loading and full capability ABI remain required",
-  "security_claim": "bounded ACPI topology discovery and actual xAPIC destination selection in fixed QEMU profile; no general SMP or physical hardware guarantee",
+  "source_baseline": "G04C.2 merged 11682db; PR CI 46457896519 passed; G04B.2b post-merge CI 46456998422 passed",
+  "next": "G04C concurrent scheduler, allocator/IPC stress, acknowledged revocation and timeout injection; G04B dynamic frame-backed loading and full capability ABI remain required",
+  "security_claim": "fixed QEMU secondary CPU local descriptor tables and guarded IST witnesses; no general SMP or physical hardware guarantee",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }

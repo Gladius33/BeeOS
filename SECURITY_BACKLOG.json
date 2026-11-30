@@ -54,7 +54,8 @@
       ],
       "evidence": [
         "G04C.1 merged cf57a2c; PR CI 46456034504 passed; 2/4-vCPU xAPIC AP startup and IPI-acknowledged TLB replacement witness; no frame reuse or closure evidence",
-        "G04C.2 proposed: bounded ACPI MADT discovery and APIC-ID to stack-slot mapping, CI pending; no P0 closure"
+        "G04C.2 merged 11682db; PR CI 46457896519 passed; ACPI MADT topology discovery and actual APIC IDs; no P0 closure",
+        "G04C.3 proposed: AP-local descriptor tables and guarded IST fault/IPI witnesses; CI pending; no P0 closure"
       ]
     },
     {

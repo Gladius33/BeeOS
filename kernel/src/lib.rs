@@ -108,7 +108,7 @@ mod boot {
         fn bee_fault_probe();
         fn bee_timer_probe() -> u64;
         fn bee_user_probe() -> u64;
-        fn bee_domain_probe(domains: *mut domain::Domains) -> u64;
+        fn bee_domain_probe(domains: *mut core::ffi::c_void) -> u64;
         static domain_a_root: u8;
         static domain_b_root: u8;
         static domain_a_data: u8;
@@ -303,16 +303,16 @@ mod boot {
     // Single BSP, IRQs masked, no APs launched and no untrusted DMA.
     // The local registry stays live across the supervisor entry calls.
     #[no_mangle]
-    unsafe extern "C" fn bee_domain_activate(d: *mut domain::Domains, root: u64) -> u64 {
-        unsafe { d.as_mut() }.and_then(|d| d.activate(root)).unwrap_or(0)
+    unsafe extern "C" fn bee_domain_activate(d: *mut core::ffi::c_void, root: u64) -> u64 {
+        unsafe { d.cast::<domain::Domains>().as_mut() }.and_then(|d| d.activate(root)).unwrap_or(0)
     }
     #[no_mangle]
-    unsafe extern "C" fn bee_domain_authorize(d: *const domain::Domains, root: u64, cap:u64, ptr:u64,len:u64)->i64 {
-        unsafe { d.as_ref() }.map_or(-2, |d|d.authorize_read(root,cap,ptr,len))
+    unsafe extern "C" fn bee_domain_authorize(d: *const core::ffi::c_void, root: u64, cap:u64, ptr:u64,len:u64)->i64 {
+        unsafe { d.cast::<domain::Domains>().as_ref() }.map_or(-2, |d|d.authorize_read(root,cap,ptr,len))
     }
     #[no_mangle]
-    unsafe extern "C" fn bee_domain_deactivate(d: *mut domain::Domains,root:u64)->u64 {
-        u64::from(unsafe { d.as_mut() }.is_some_and(|d|d.deactivate(root)))
+    unsafe extern "C" fn bee_domain_deactivate(d: *mut core::ffi::c_void,root:u64)->u64 {
+        u64::from(unsafe { d.cast::<domain::Domains>().as_mut() }.is_some_and(|d|d.deactivate(root)))
     }
     fn domain_self_test()->bool {
         use domain::{Domains,Layout};
@@ -324,7 +324,7 @@ mod boot {
             let Some(ha)=d.provision(a) else{return false;};
             let Some(hb)=d.provision(b) else{return false;};
             if ha==previous[0] || hb==previous[1] {return false;}
-            if unsafe{bee_domain_probe(&mut d)}!=1 || !protections_ok() {return false;}
+            if unsafe{bee_domain_probe((&mut d as *mut Domains).cast())}!=1 || !protections_ok() {return false;}
             // No PCID or global domain mapping: switching to base CR3
             // invalidates old translations on this sole active CPU.
             let cr4:u64;
@@ -426,6 +426,7 @@ mod boot {
             if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
             line(b"BEE:ACPI:MADT:PASS");
             if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() {line(b"BEE:FAIL");finish(false);}
+            line(b"BEE:SMP:CPU_LOCAL:PASS");
             line(b"BEE:SMP:SHOOTDOWN:PASS");
         }
         unsafe { bee_fault_probe(); }

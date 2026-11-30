@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04C.3
+- Give each secondary CPU its own GDT, TSS, IDT, normal stack and IST1 stack with non-present guard leaves; check loaded GDTR/IDTR/TR and busy TSS descriptor.
+- Require real lower-guard faults on both stacks, precise IST fault frames, and shootdown IPI delivery on the same AP's IST stack before acknowledgement.
+- Preserve all eight boot cases, require BEE:SMP:CPU_LOCAL:PASS in both SMP boots. BSP/AP scheduling, full exception containment, guard upper-edge probes and dynamic physical allocation remain open. CI pending.
+
 ## Unreleased — G04C.2
 - Add bounded Rust ACPI RSDP/RSDT/XSDT/MADT discovery and checksum validation; select enabled xAPIC IDs with BSP first, reject duplicate, malformed and unsupported topologies.
 - Read firmware through a temporary supervisor R/NX window; target actual MADT IDs for INIT/SIPI and shootdown, map APIC IDs to bounded logical stack slots.
