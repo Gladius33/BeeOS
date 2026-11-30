@@ -5,7 +5,7 @@
     {
       "id": "P0-ISO",
       "priority": "P0",
-      "status": "open",
+      "status": "in-progress",
       "target": "G04B/G05A",
       "blocks": [
         "untrusted services",
@@ -22,7 +22,9 @@
         "Adversarial privileged-domain tests: attempt to rewrite second-stage mappings or bypass admission; monitor blocks; verify permissions from trusted monitor",
         "Guard pages and TSS/IST fault handling tested; document QEMU and physical hardware results separately"
       ],
-      "evidence": []
+      "evidence": [
+        "G04B.1 proposed: fixed CPL3 witness; CI pending; not closure evidence"
+      ]
     },
     {
       "id": "P0-SMP",
