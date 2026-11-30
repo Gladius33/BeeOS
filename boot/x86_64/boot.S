@@ -1049,7 +1049,7 @@ bee_smp_probe:
     rdmsr
     test %edx,%edx
     jne fault
-    and $0xfffffdff,%eax   /* ignore BSP bit only */
+    and $0xfffffeff,%eax   /* ignore BSP bit (8) only */
     cmp $0xfee00800,%eax  /* enabled xAPIC, not x2APIC */
     jne fault
     movq $0,ap_ready(%rip)
@@ -1392,7 +1392,7 @@ probe_instruction:
     jmp fault               /* Returning from a forbidden access is failure. */
 
 page_fault:
-.if BEE_FAULT_TEST == 0 || BEE_FAULT_TEST == 5
+.if BEE_FAULT_TEST == 0 || BEE_FAULT_TEST == 5 || BEE_FAULT_TEST >= 6
     jmp fault
 .else
     cmpb $1,probe_armed(%rip)
