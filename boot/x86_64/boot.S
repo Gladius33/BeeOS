@@ -548,6 +548,14 @@ domain_run:
     mov %rdx,domain_peer(%rip)
     mov %rdx,%rbx
     mov (%rsi),%r10
+    /* Fixed per-root capability namespace. Local slot 1, generation 1.
+     * Namespace is derived from trusted CR3, never a user-supplied owner. */
+    lea domain_a_root(%rip),%rax
+    mov $0x1000101,%r11d
+    cmp %rax,%rdi
+    je 1f
+    mov $0x2000101,%r11d
+1:  mov %r11,domain_cap(%rip)
     movq $0,domain_phase(%rip)
     mov %rdi,%cr3
     pushq $0x23
@@ -621,7 +629,7 @@ domain_pf_guard:
     lea domain_guard(%rip),%rcx
     cmp %rcx,8(%rsp)
     jne fault
-    lea domain_invalid_call(%rip),%rcx
+    lea domain_forged_call(%rip),%rcx
 domain_pf_resume:
     incq domain_phase(%rip)
     mov %rcx,8(%rsp)
@@ -641,6 +649,8 @@ domain_syscall:
     jne fault
     cmpq $0x203000,24(%rsp)
     jne fault
+    cmp domain_cap(%rip),%r11
+    jne domain_bad_cap
     cmp $0x200000,%rdi
     jb domain_bad_span
     cmp $0x201000,%rdi
@@ -652,7 +662,7 @@ domain_syscall:
     lea (%rdi,%rsi),%rax
     cmp $0x201000,%rax
     ja domain_bad_span
-    cmpq $5,domain_phase(%rip)
+    cmpq $6,domain_phase(%rip)
     jne fault
     lea domain_valid_return(%rip),%rax
     cmp %rax,(%rsp)
@@ -673,8 +683,17 @@ domain_syscall:
     mov %ax,%es
     mov domain_resume_rsp(%rip),%rsp
     ret
-domain_bad_span:
+domain_bad_cap:
     cmpq $4,domain_phase(%rip)
+    jne fault
+    lea domain_forged_return(%rip),%rax
+    cmp %rax,(%rsp)
+    jne fault
+    incq domain_phase(%rip)
+    mov $-2,%rax
+    iretq
+domain_bad_span:
+    cmpq $5,domain_phase(%rip)
     jne fault
     lea domain_invalid_return(%rip),%rax
     cmp %rax,(%rsp)
@@ -701,6 +720,16 @@ domain_exec_peer:
     jmp *%rbx
 domain_guard:
     mov 0x201000,%rax
+domain_forged_call:
+    /* Present the other domain's handle with an otherwise valid span. */
+    xor $0x3000000,%r11d
+    mov $0x200000,%edi
+    mov $8,%esi
+    int $0x80
+domain_forged_return:
+    cmp $-2,%rax
+    jne domain_user_fail
+    xor $0x3000000,%r11d
 domain_invalid_call:
     mov $0x200fff,%edi
     mov $8,%esi
@@ -719,7 +748,7 @@ domain_user_fail:
 
 /* G04B.3a: fixed two-domain timer preemption witness.
  * Complete integer context (15 GPRs + five-word CPL3 IRET frame).
- * FPU/SIMD is deliberately unavailable (CR0.TS, fail-closed #NM).
+ * Save legacy x87/SSE state with FXSAVE64; AVX/XSAVE remains disabled.
  * No arbitrary user loader or kernel preemption; BSP, legacy PIT only.
  */
 .global bee_preempt_probe
@@ -734,6 +763,31 @@ bee_preempt_probe:
     mov %rsp,preempt_return_rsp(%rip)
     mov %cr0,%rax
     mov %rax,preempt_saved_cr0(%rip)
+    mov %cr4,%rax
+    mov %rax,preempt_saved_cr4(%rip)
+    /* Require FXSR, SSE and SSE2. CPUID clobbers only saved/caller regs. */
+    mov $1,%eax
+    cpuid
+    and $0x07000000,%edx
+    cmp $0x07000000,%edx
+    jne fault
+    mov %cr0,%rax
+    and $-13,%rax          /* clear EM and TS */
+    or $2,%rax             /* MP */
+    mov %rax,%cr0
+    mov %cr4,%rax
+    btr $18,%rax           /* no OSXSAVE/AVX in this witness */
+    or $0x600,%rax         /* OSFXSR | OSXMMEXCPT */
+    mov %rax,%cr4
+    fxsave64 preempt_fx_kernel(%rip)
+    lea preempt_fx_a(%rip),%rdi
+    mov $128,%ecx
+    xor %eax,%eax
+    rep stosq
+    movw $0x037f,preempt_fx_a(%rip)
+    movl $0x1f80,preempt_fx_a+24(%rip)
+    movw $0x037f,preempt_fx_b(%rip)
+    movl $0x1f80,preempt_fx_b+24(%rip)
     lea domain_a_root(%rip),%rdi
     lea domain_a_data(%rip),%rsi
     call domain_setup
@@ -771,9 +825,7 @@ bee_preempt_probe:
     outb %al,$0x40
     mov $0xfe,%al
     outb %al,$0x21
-    mov %cr0,%rax
-    or $8,%rax
-    mov %rax,%cr0
+    fxrstor64 preempt_fx_a(%rip)
     lea domain_a_root(%rip),%rax
     mov %rax,%cr3
     lea preempt_ctx_a(%rip),%rsp
@@ -839,6 +891,8 @@ preempt_irq:
     lea preempt_ctx_a(%rip),%rdi
     lea preempt_ctx_b(%rip),%r8
     lea domain_b_root(%rip),%r9
+    fxsave64 preempt_fx_a(%rip)
+    lea preempt_fx_b(%rip),%r10
     jmp preempt_save
 preempt_from_b:
     cmpq $1,preempt_current(%rip)
@@ -849,6 +903,8 @@ preempt_from_b:
     lea preempt_ctx_b(%rip),%rdi
     lea preempt_ctx_a(%rip),%r8
     lea domain_a_root(%rip),%r9
+    fxsave64 preempt_fx_b(%rip)
+    lea preempt_fx_a(%rip),%r10
 preempt_save:
     mov %rsp,%rsi
     mov $20,%ecx
@@ -860,6 +916,7 @@ preempt_save:
     je preempt_finish
     xorq $1,preempt_current(%rip)
     mov %r9,%cr3
+    fxrstor64 (%r10)
     mov %r8,%rsp
 preempt_restore:
     pop %r15
@@ -884,6 +941,9 @@ preempt_finish:
     outb %al,$0x21
     lea pml4(%rip),%rax
     mov %rax,%cr3
+    fxrstor64 preempt_fx_kernel(%rip)
+    mov preempt_saved_cr4(%rip),%rax
+    mov %rax,%cr4
     mov preempt_saved_cr0(%rip),%rax
     mov %rax,%cr0
     mov preempt_return_rsp(%rip),%rsp
@@ -904,6 +964,15 @@ preempt_finish:
     jne fault
     cmpq $0x5678,preempt_ctx_b+104(%rip)
     jne fault
+    /* FXSAVE64 XMM0 starts at offset 160; XMM15 at 400. */
+    cmpq $0x1234,preempt_fx_a+160(%rip)
+    jne fault
+    cmpq $0x5678,preempt_fx_b+160(%rip)
+    jne fault
+    cmpq $0x1234,preempt_fx_a+400(%rip)
+    jne fault
+    cmpq $0x5678,preempt_fx_b+400(%rip)
+    jne fault
     mov $1,%eax
     pop %r15
     pop %r14
@@ -919,6 +988,10 @@ preempt_code:
     mov (%rdi),%rbx
     mov %rbx,%r12
     not %r12
+    movq %rbx,%xmm0
+    movq %rbx,%xmm15
+    /* x87 stack also carries a private integer token. */
+    fildq (%rdi)
 preempt_loop:
     cmp (%rdi),%rbx
     jne preempt_user_fail
@@ -930,6 +1003,18 @@ preempt_loop:
     pop %r13
     cmp %rbx,%r13
     jne preempt_user_fail
+    movq %xmm0,%rax
+    cmp %rbx,%rax
+    jne preempt_user_fail
+    movq %xmm15,%rax
+    cmp %rbx,%rax
+    jne preempt_user_fail
+    sub $8,%rsp
+    fistpq (%rsp)
+    cmp (%rsp),%rbx
+    jne preempt_user_fail
+    fildq (%rsp)
+    add $8,%rsp
     incq 8(%rdi)
     pause
     jmp preempt_loop
@@ -1081,12 +1166,18 @@ domain_current_root: .skip 8
 domain_own: .skip 8
 domain_peer: .skip 8
 domain_phase: .skip 8
+domain_cap: .skip 8
 
 .balign 16
 preempt_ctx_a: .skip 160
 preempt_ctx_b: .skip 160
 preempt_return_rsp: .skip 8
 preempt_saved_cr0: .skip 8
+preempt_saved_cr4: .skip 8
 preempt_current: .skip 8
 preempt_ticks: .skip 8
+.balign 16
+preempt_fx_a: .skip 512
+preempt_fx_b: .skip 512
+preempt_fx_kernel: .skip 512
 .section .note.GNU-stack,"",@progbits

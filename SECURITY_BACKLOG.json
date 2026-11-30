@@ -24,8 +24,9 @@
       ],
       "evidence": [
         "G04B.1 merged f5710d4; post-merge CI 46434713564 passed; fixed CPL3 witness only",
-        "G04B.2a merged d555935; PR CI 46453712766 passed; fixed two-domain witness only",
-        "G04B.3a proposed: timer-preemptive fixed-domain integer context witness; CI pending; not closure evidence"
+        "G04B.2a merged d555935; post-merge CI 46454486775 passed; fixed two-domain witness only",
+        "G04B.3a merged 5013031; PR CI 46454794415 passed; fixed timer integer context witness",
+        "G04B.3b/G04B.2b partial proposed: x87/SSE state and root-bound capability check; CI pending; not closure evidence"
       ]
     },
     {
