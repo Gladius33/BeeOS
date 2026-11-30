@@ -29,7 +29,8 @@
         "G04B.3b/G04B.2b partial merged 7dde0dc; PR CI 46455246630 passed; legacy x87/SSE state and root-bound capability check; not closure evidence",
         "G04B.2b proposed: Rust registry, actual CR3-derived syscall authorization, stale and foreign handles, bounded slot reuse after verified scrub; CI pending; no closure",
         "G04B.2b merged 5fa6b72; post-merge CI 46456998422 passed; bounded BSP lifecycle only",
-        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure."
+        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure.",
+        "G05 model merged aea1f57; PR CI 46485960695 passed (53 host tests and 9 boots); modeled observations only, no P0 closure."
       ]
     },
     {
@@ -61,7 +62,8 @@
         "G04C.5 merged 203bf9a; post-merge CI 46461729447 passed; atomic data-frame ownership and per-CPU scratch witness",
         "G04C.6 merged 3f68766; post-merge CI 46462649843 passed; static CPU data-page revocation and timeout quarantine witness",
         "G04C.7 merged 3d1c76a; post-merge CI 46464322826 passed; cooperative SMP scheduler with exclusive leases and actual job migration; no P0 closure",
-        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure."
+        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure.",
+        "G05 model merged aea1f57; PR CI 46485960695 passed (53 host tests and 9 boots); modeled observations only, no P0 closure."
       ]
     },
     {
@@ -86,7 +88,9 @@
         "Revocation race and missing-IOMMU tests: deny untrusted device assignment and quarantine on failure; repeat on qualified real hardware"
       ],
       "evidence": [
-        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure."
+        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure.",
+        "G05 model merged aea1f57; PR CI 46485960695 passed (53 host tests and 9 boots); modeled observations only, no P0 closure.",
+        "G05A.1 proposed: bounded read-only DMAR inventory, DRHD/RMRR and PCI scope syntax, absent/present guest markers and negative host cases; no requester binding, MMIO, bus mastering control or hardware enforcement; CI pending."
       ]
     },
     {
@@ -108,7 +112,8 @@
         "Guest and qualified hardware tests for stale signed generation, stale TLB, DMA mutation and interrupted permission installation; compare compact monitor TCB"
       ],
       "evidence": [
-        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure."
+        "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure.",
+        "G05 model merged aea1f57; PR CI 46485960695 passed (53 host tests and 9 boots); modeled observations only, no P0 closure."
       ]
     }
   ]
