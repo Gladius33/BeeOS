@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — G04
+- Add real legacy PIC/PIT IRQ0 delivery, IRETQ, EOI and three-tick guest probe.
+- Add bounded cooperative actor runtime, round-robin dispatch, endpoint ACLs, FIFO backpressure, blocked receiver wakeup and non-reused identities.
+- Dispatch trusted Rust actor steps on two separate supervisor stacks; verify stack bounds and ordered IPC exchange in guest.
+- Add seven host runtime tests and require IRQ and IPC markers in all valid-map QEMU boots.
+- Record mandatory P0 isolation, SMP, DMA and revocation work in SECURITY_BACKLOG.json with evidence-based acceptance gates.
+
 ## Unreleased — G03
 - Copy bounded Multiboot memory map before sparse paging; reject unsupported boot metadata and loaded modules.
 - Parse variable-length descriptors with checked bounds and arithmetic; non-usable overlaps override usable RAM.

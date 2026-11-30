@@ -3,6 +3,8 @@
 
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod memory;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod runtime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -100,6 +102,13 @@ mod boot {
         static __data_start: u8;
         static __bss_end: u8;
         fn bee_fault_probe();
+        fn bee_timer_probe() -> u64;
+        static task_stack_a: u8;
+        static task_stack_a_top: u8;
+        static task_stack_b: u8;
+        static task_stack_b_top: u8;
+        fn bee_run_task(top: usize, entry: extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_void) -> u64,
+                        rt: *mut core::ffi::c_void, args: *const core::ffi::c_void) -> u64;
     }
 
     // Read the actual bootstrap tables. Mask only CPU-maintained A/D bits.
@@ -218,6 +227,66 @@ mod boot {
         pool.release(2,c,scrub) && pool.release(1,b,scrub)
             && pool.free_count() == initial && protections_ok()
     }
+    struct DispatchArgs { peer: runtime::TaskId, phase: u8, low: usize, top: usize }
+    fn on_stack(args: &DispatchArgs) -> bool {
+        let sp: usize;
+        unsafe { asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags)); }
+        (args.low..args.top).contains(&sp)
+    }
+    extern "C" fn receiver_step(rt: *mut core::ffi::c_void, arg: *const core::ffi::c_void) -> u64 {
+        use runtime::*;
+        // Only bee_run_task calls these with live, unique kernel-owned pointers.
+        let (rt,a) = unsafe { (&mut *rt.cast::<Runtime>(), &*arg.cast::<DispatchArgs>()) };
+        if !on_stack(a) { return 0; }
+        let ok = match a.phase {
+            0 => rt.receive() == Receive::Blocked,
+            1 => rt.receive() == Receive::Message(Message{sender:a.peer,value:42}) && rt.yield_now(),
+            2 => rt.receive() == Receive::Message(Message{sender:a.peer,value:84})
+                 && rt.receive() == Receive::Denied && rt.exit(),
+            _ => false,
+        };
+        u64::from(ok)
+    }
+    extern "C" fn sender_step(rt: *mut core::ffi::c_void, arg: *const core::ffi::c_void) -> u64 {
+        use runtime::*;
+        let (rt,a) = unsafe { (&mut *rt.cast::<Runtime>(), &*arg.cast::<DispatchArgs>()) };
+        if !on_stack(a) { return 0; }
+        let ok = match a.phase {
+            0 => rt.send(a.peer,42) == Send::Sent && rt.yield_now(),
+            1 => rt.send(a.peer,84) == Send::Sent && rt.exit(),
+            _ => false,
+        };
+        u64::from(ok)
+    }
+    fn runtime_self_test() -> bool {
+        use runtime::*;
+        let mut rt = Runtime::new();
+        let Some(receiver) = rt.spawn() else { return false; };
+        let Some(sender) = rt.spawn() else { return false; };
+        if !rt.bind(receiver,sender) { return false; }
+        let low_a = core::ptr::addr_of!(task_stack_a) as usize;
+        let top_a = core::ptr::addr_of!(task_stack_a_top) as usize;
+        let low_b = core::ptr::addr_of!(task_stack_b) as usize;
+        let top_b = core::ptr::addr_of!(task_stack_b_top) as usize;
+        if top_a-low_a != 16384 || top_b-low_b != 16384 || top_a > low_b { return false; }
+        let mut ra=0;
+        let mut sb=0;
+        for expected in [receiver,sender,receiver,sender,receiver] {
+            if rt.dispatch() != Some(expected) { return false; }
+            let (entry,args): (extern "C" fn(*mut core::ffi::c_void,*const core::ffi::c_void)->u64, _) =
+                if expected == receiver {
+                    let a=DispatchArgs{peer:sender,phase:ra,low:low_a,top:top_a};
+                    ra+=1; (receiver_step,a)
+                } else {
+                    let a=DispatchArgs{peer:receiver,phase:sb,low:low_b,top:top_b};
+                    sb+=1; (sender_step,a)
+                };
+            let result=unsafe { bee_run_task(args.top,entry,(&mut rt as *mut Runtime).cast(),
+                                                (&args as *const DispatchArgs).cast()) };
+            if result != 1 { return false; }
+        }
+        ra==3 && sb==2 && rt.dispatch().is_none() && protections_ok()
+    }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
         line(b"BEE:RUST64");
@@ -242,6 +311,17 @@ mod boot {
         line(b"BEE:MMAP:PASS");
         if !memory_self_test(&map) { line(b"BEE:FAIL"); finish(false); }
         line(b"BEE:FRAMES:PASS");
+        // Finish the G03 scratch operations before enabling IRQs. The timer
+        // probe disables interrupts again before any task dispatch.
+        let ticks=unsafe { bee_timer_probe() };
+        let flags: u64;
+        unsafe { asm!("pushfq; pop {}", out(reg) flags, options(preserves_flags)); }
+        if ticks < 3 || flags & (1<<9) != 0 {
+            line(b"BEE:FAIL"); finish(false);
+        }
+        line(b"BEE:IRQ:PASS");
+        if !runtime_self_test() { line(b"BEE:FAIL"); finish(false); }
+        line(b"BEE:IPC:SCHED:PASS");
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)
