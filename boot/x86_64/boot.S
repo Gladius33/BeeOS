@@ -1389,7 +1389,9 @@ ap_kernel_entry:
     movb %al,36(%r14)
     movb $0x89,37(%r14)
     movb $0,38(%r14)
-    movb %ah,39(%r14)
+    mov %rax,%rdx
+    shr $8,%rdx
+    movb %dl,39(%r14)
     shr $16,%rax
     movl %eax,40(%r14)
     movl $0,44(%r14)
