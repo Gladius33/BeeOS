@@ -90,7 +90,10 @@
       "evidence": [
         "G05 partial proposed: serialized protocol model with identity/epoch/digest agreement, exclusive CPU lease, CPU/DMA acknowledgement masks and quarantine; host and guest model checks pending; trusted observations assumed, no hardware enforcement or closure.",
         "G05 model merged aea1f57; PR CI 46485960695 passed (53 host tests and 9 boots); modeled observations only, no P0 closure.",
-        "G05A.1 proposed: bounded read-only DMAR inventory, DRHD/RMRR and PCI scope syntax, absent/present guest markers and negative host cases; no requester binding, MMIO, bus mastering control or hardware enforcement; CI pending."
+        "G05A.1 proposed: bounded read-only DMAR inventory, DRHD/RMRR and PCI scope syntax, absent/present guest markers and negative host cases; no requester binding, MMIO, bus mastering control or hardware enforcement; CI pending.",
+        "G05A.1 merged ff020b0; PR CI 46527925143 passed (59 host tests and 10 boots), read-only inventory only.",
+        "G05A.2 proposed: fixed single-unit Q35 read-only VT-d VER/CAP/ECAP/GSTS probe, R/NX UC mapping removed after read, reject RAM overlap and unsupported or active configurations; CI pending. No device assignment, translation, register ownership or P0 closure.",
+        "G05A.2 diagnostic CI 46534714659: scoped DRHD at expected base and segment, no RMRR, rejected by initial include-all assumption. Correct read-only profile to allow nonempty explicit scopes; requester coverage still unknown, no translation enable or P0 closure. CI pending."
       ]
     },
     {

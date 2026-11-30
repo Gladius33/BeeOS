@@ -27,12 +27,15 @@ def run_case(name, expected):
     markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:TRIPHYLAX:MODEL:PASS", "BEE:WX:PASS"]
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
-        if any(m in log for m in ("BEE:MMAP:PASS","BEE:DMAR:ABSENT","BEE:DMAR:INVENTORY:PASS","BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
+        if any(m in log for m in ("BEE:MMAP:PASS","BEE:DMAR:ABSENT","BEE:DMAR:INVENTORY:PASS","BEE:VTD:CAPS:PASS","BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
     else:
         markers.extend(["BEE:MMAP:PASS",
                         "BEE:DMAR:INVENTORY:PASS" if name == "bee-dmar" else "BEE:DMAR:ABSENT",
+                        * (["BEE:VTD:CAPS:PASS"] if name == "bee-dmar" else []),
                         "BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
+        if "BEE:VTD:REJECT" in log or (name != "bee-dmar" and "BEE:VTD:CAPS:PASS" in log):
+            sys.exit(f"{name}: unexpected VT-d capability result")
         if any(m in log for m in ("BEE:DMAR:REJECT",
                 "BEE:DMAR:ABSENT" if name == "bee-dmar" else "BEE:DMAR:INVENTORY:PASS")):
             sys.exit(f"{name}: unexpected DMAR inventory result")

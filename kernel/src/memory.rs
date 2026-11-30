@@ -40,6 +40,20 @@ impl<'a> MemoryMap<'a> {
         while pos < bytes.len() { pos = entry(bytes, pos)?.1; }
         Ok(Self(bytes))
     }
+    // MMIO must not overlap any firmware-advertised usable RAM, even if a
+    // conflicting reserved descriptor exists. Reject ambiguity rather than
+    // applying the allocator's reserved-overrides-usable rule.
+    pub(crate) fn excludes_usable(&self, addr:u64, len:u64)->bool {
+        let Some(end)=addr.checked_add(len) else {return false;};
+        if len==0 {return false;}
+        let mut pos=0;
+        while pos<self.0.len() {
+            let Ok((r,next))=entry(self.0,pos) else {return false;};
+            pos=next;
+            if r.kind==1 && r.start<r.end && r.start<end && addr<r.end {return false;}
+        }
+        true
+    }
     // Require one usable descriptor to cover the full page. All non-usable
     // descriptors (including unknown types) take precedence, regardless of order.
     pub(crate) fn usable(&self, addr: u64) -> bool {
@@ -133,6 +147,15 @@ mod tests {
     }
     fn full() -> Vec<u8> {
         let mut v = Vec::new(); push(&mut v, 0, 0x800000, 1); v
+    }
+    #[test] fn mmio_ram_overlap_denied() {
+        let mut v=full(); push(&mut v,0x200000,4096,2);
+        let m=MemoryMap::parse(&v).unwrap();
+        assert!(!m.excludes_usable(0x200000,4096));
+        assert!(!m.excludes_usable(0x7ff000,8192));
+        assert!(m.excludes_usable(0xfed90000,4096));
+        assert!(!m.excludes_usable(u64::MAX,2));
+        assert!(!m.excludes_usable(0,0));
     }
     #[test] fn malformed_maps_fail_closed() {
         assert!(MemoryMap::parse(&[]).is_err());

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G05A.2 (partial)
+- Decode actual VT-d VER, CAP, ECAP and GSTS in a fixed single-unit Q35 laboratory profile through a temporary supervisor R/NX UC mapping. Reject unexpected profiles, overlap with usable RAM, invalid register geometry and active translation/interrupt/queue configurations; remove the mapping before proceeding.
+- Five capability tests, one memory-map overlap test and mandatory BEE:VTD:CAPS:PASS in the existing Intel IOMMU boot. Preserve all ten boot cases. No register writes, bus-master control, DMA translation or hardware protection claim. CI pending.
+- G05A.1 merged in PR #20; CI 46527925143 passed (59 host tests and 10 boots).
+- Diagnostic CI 46534714659 observed one scoped DRHD at 0xfed90000, segment 0, INCLUDE_ALL clear, no RMRR. Accept a nonempty explicit scope for read-only inspection; do not infer coverage or allow device assignment. Retain the positive QEMU capability witness and negative profile tests.
+
 ## Unreleased — G05A.1 (partial)
 - Add bounded read-only Intel DMAR discovery through the existing ACPI root walker; validate checksum, address width, DRHD and RMRR lengths and alignment, PCI scope paths, unit uniqueness and capacity. Reject unsupported records rather than silently ignoring them.
 - Six parser tests; require absence on existing valid-map PC boots and inventory on a new q35 Intel IOMMU boot. No MMIO or device assignment; no DMA isolation claim. CI pending.

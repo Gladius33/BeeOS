@@ -12,6 +12,8 @@ mod acpi;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod dmar;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod vtd;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
@@ -382,6 +384,49 @@ mod boot {
         }
         true
     }
+    // Fixed Q35 laboratory aperture, sole BSP, interrupts masked.
+    // Read-only supervisor/NX mapping with PAT index 3 verified UC.
+    // No IOMMU register write is performed.
+    fn vtd_hex(label:&[u8],value:u64){
+        let mut buf=[0u8;64];
+        if label.len()+16>buf.len(){return;}
+        buf[..label.len()].copy_from_slice(label);
+        for i in 0..16 {
+            buf[label.len()+i]=b"0123456789abcdef"[((value>>(60-4*i))&15) as usize];
+        }
+        line(&buf[..label.len()+16]);
+    }
+    fn vtd_registers(map:&memory::MemoryMap<'_>,base:u64)->Option<vtd::Registers>{
+        if base!=vtd::LAB_BASE || !map.excludes_usable(base,4096) {line(b"BEE:VTD:MMIO_RANGE");return None;}
+        let flags:u64;
+        unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
+        if flags&(1<<9)!=0 {line(b"BEE:VTD:IRQ_ENABLED");return None;}
+        if unsafe{core::arch::x86_64::__cpuid(1)}.edx&(1<<16)==0 {line(b"BEE:VTD:NO_PAT");return None;}
+        let pat_low:u32;
+        unsafe{asm!("rdmsr",in("ecx")0x277u32,out("eax")pat_low,out("edx")_,options(nomem,nostack));}
+        if pat_low>>24!=0 {vtd_hex(b"BEE:VTD:PAT=",u64::from(pat_low));return None;}
+        let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
+        let va=0x200000usize;
+        unsafe {
+            if core::ptr::read_volatile(pte)!=0{line(b"BEE:VTD:WINDOW_BUSY");return None;}
+            core::ptr::write_volatile(pte,base|1|8|16|(1u64<<63));
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            let regs=vtd::Registers{
+                version:core::ptr::read_volatile(va as *const u32),
+                cap:core::ptr::read_volatile((va+8) as *const u64),
+                ecap:core::ptr::read_volatile((va+16) as *const u64),
+                status:core::ptr::read_volatile((va+28) as *const u32),
+            };
+            core::ptr::write_volatile(pte,0);
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            if core::ptr::read_volatile(pte)!=0{line(b"BEE:VTD:WINDOW_STALE");return None;}
+            vtd_hex(b"BEE:VTD:VER=",u64::from(regs.version));
+            vtd_hex(b"BEE:VTD:CAP=",regs.cap);
+            vtd_hex(b"BEE:VTD:ECAP=",regs.ecap);
+            vtd_hex(b"BEE:VTD:GSTS=",u64::from(regs.status));
+            Some(regs)
+        }
+    }
     static REVOKE:revocation::Revocation=revocation::Revocation::new();
     #[no_mangle]
     extern "C" fn bee_revoke_begin(mask:u64)->u64 {
@@ -488,7 +533,28 @@ mod boot {
         match acpi::find_table(&mut firmware_read,b"DMAR") {
             Ok(None) => line(b"BEE:DMAR:ABSENT"),
             Ok(Some((addr,n))) => match dmar::parse(&mut firmware_read,addr,n) {
-                Ok(_) => line(b"BEE:DMAR:INVENTORY:PASS"),
+                Ok(inv) => {
+                    line(b"BEE:DMAR:INVENTORY:PASS");
+                    if let Err(err)=vtd::inspect(&inv,|base|vtd_registers(&map,base)) {
+                        line(match err {
+                            vtd::Error::Profile=>b"BEE:VTD:PROFILE",
+                            vtd::Error::Invalid=>b"BEE:VTD:INVALID",
+                            vtd::Error::Unsupported=>b"BEE:VTD:UNSUPPORTED",
+                            vtd::Error::Active=>b"BEE:VTD:ACTIVE",
+                        });
+                        if err==vtd::Error::Profile {
+                            for u in inv.units.iter().flatten(){
+                                vtd_hex(b"BEE:VTD:UNIT_BASE=",u.base);
+                                vtd_hex(b"BEE:VTD:UNIT_SEGMENT=",u64::from(u.segment));
+                                vtd_hex(b"BEE:VTD:UNIT_ALL=",u64::from(u.include_all));
+                            }
+                            vtd_hex(b"BEE:VTD:RMRR_COUNT=",inv.reserved.iter().flatten().count() as u64);
+                        }
+                        line(b"BEE:VTD:REJECT");finish(false);
+                    }
+                    if !protections_ok(){line(b"BEE:VTD:PROTECTION");line(b"BEE:VTD:REJECT");finish(false);}
+                    line(b"BEE:VTD:CAPS:PASS");
+                },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
             },
             Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
