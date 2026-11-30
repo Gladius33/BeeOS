@@ -1,8 +1,8 @@
 {
-  "milestone": "G02",
+  "milestone": "G03",
   "status": "proposed",
-  "source_baseline": "G01 merged daf7f724; host-tests and boot-qemu succeeded on PR #1",
-  "next": "G03 after G02 CI and merge",
-  "security_claim": "initial supervisor RX/R/NX/RW/NX sparse mapping, not domain isolation; QEMU evidence pending",
-  "verification": "G02 CI pending; five guest images"
+  "source_baseline": "G02 merged 2a687e7; post-merge CI 46416671347 passed",
+  "next": "G04 after G03 CI and merge",
+  "security_claim": "bounded single-BSP physical frame ledger with synchronous RW/NX scratch scrubbing; no untrusted domains, DMA or SMP",
+  "verification": "G03 CI pending; host tests and six QEMU images"
 }

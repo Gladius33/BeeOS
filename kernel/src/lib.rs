@@ -1,6 +1,9 @@
 #![cfg_attr(target_os = "none", no_std)]
 //! Early x86-64 laboratory: logical capabilities and initial page protection, not domain isolation.
 
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod memory;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
 impl Rights {
@@ -89,6 +92,9 @@ mod boot {
         static pdpt: u8;
         static pd: u8;
         static pt: u8;
+        static mut scratch_pt: [u64; 512];
+        static boot_mmap_len: u32;
+        static boot_mmap: [u8; memory::MAX_MAP];
         static __text_start: u8;
         static __text_end: u8;
         static __data_start: u8;
@@ -122,11 +128,14 @@ mod boot {
             [text_start, text_end, data_start, bss_end].iter().any(|x| x & 4095 != 0) {
             return false;
         }
+        let scratch_addr = core::ptr::addr_of!(scratch_pt) as usize;
         for (table, next) in [(pml4_addr,pdpt_addr),(pdpt_addr,pd_addr),(pd_addr,pt_addr)] {
             for i in 0..512 {
                 // SAFETY: these are mapped, aligned bootstrap table pages.
                 let actual = unsafe { core::ptr::read_volatile((table as *const u64).add(i)) };
-                let expected = if i == 0 { next as u64 | 3 } else { 0 };
+                let expected = if i == 0 { next as u64 | 3 }
+                    else if table == pd_addr && i == 1 { scratch_addr as u64 | 3 }
+                    else { 0 };
                 if actual & !0x60 != expected { return false; }
             }
         }
@@ -139,7 +148,75 @@ mod boot {
             let actual = unsafe { core::ptr::read_volatile((pt_addr as *const u64).add(i)) };
             if actual & !0x60 != expected { return false; }
         }
+        for i in 0..512 {
+            if unsafe { core::ptr::read_volatile((scratch_addr as *const u64).add(i)) } != 0 {
+                return false;
+            }
+        }
         true
+    }
+
+    // Only one BSP, interrupts disabled, no DMA, no untrusted execution.
+    // This private synchronous mapping is never returned to the caller.
+    fn with_scratch<T>(addr: u64, op: impl FnOnce(*mut u64) -> T) -> Option<T> {
+        use memory::*;
+        if !(ARENA_START..ARENA_END).contains(&addr) || addr % PAGE != 0 { return None; }
+        let pte = core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
+        let va = ARENA_START as usize;
+        unsafe {
+            if core::ptr::read_volatile(pte) != 0 { return None; }
+            core::ptr::write_volatile(pte, addr | 3 | (1u64 << 63));
+            asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+            let result = op(va as *mut u64);
+            core::ptr::write_volatile(pte, 0);
+            asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+            Some(result)
+        }
+    }
+    fn scrub(addr: u64) -> bool {
+        with_scratch(addr, |p| {
+            for i in 0..512 { unsafe { core::ptr::write_volatile(p.add(i), 0); } }
+            (0..512).all(|i| unsafe { core::ptr::read_volatile(p.add(i)) == 0 })
+        }) == Some(true)
+    }
+    fn memory_self_test(map: &memory::MemoryMap<'_>) -> bool {
+        use memory::*;
+        let mut pool = FramePool::new(map);
+        let initial = pool.free_count();
+        if initial < 2 { return false; }
+        let Some(rw) = Rights::from_bits(3) else { return false; };
+        let Some(a) = pool.allocate(1, rw, scrub) else { return false; };
+        let Some(b) = pool.allocate(1, rw, scrub) else { return false; };
+        let Some(pa) = pool.resolve(1,a,Rights::WRITE) else { return false; };
+        let Some(pb) = pool.resolve(1,b,Rights::WRITE) else { return false; };
+        if pa == pb || !map.usable(pa) || !map.usable(pb)
+            || pool.resolve(2,a,Rights::READ).is_some()
+            || pool.resolve(1,a,Rights::EXECUTE).is_some()
+            || pool.allocate(1,Rights::EXECUTE,scrub).is_some()
+            || pool.release(2,a,scrub) { return false; }
+        if with_scratch(pa, |p| {
+            unsafe {
+                core::ptr::write_volatile(p, 0xbee0_bee0);
+                core::ptr::write_volatile(p.add(511), 0xcafe_cafe);
+                core::ptr::read_volatile(p) == 0xbee0_bee0 &&
+                core::ptr::read_volatile(p.add(511)) == 0xcafe_cafe
+            }
+        }) != Some(true) { return false; }
+        if with_scratch(pb, |p| (0..512).all(|i| unsafe {
+            core::ptr::read_volatile(p.add(i)) == 0
+        })) != Some(true) { return false; }
+        if !pool.release(1,a,scrub) || pool.resolve(1,a,Rights::READ).is_some() ||
+            pool.release(1,a,scrub) { return false; }
+        // Verify zero after release, BEFORE allocation can scrub a second time.
+        if with_scratch(pa, |p| (0..512).all(|i| unsafe {
+            core::ptr::read_volatile(p.add(i)) == 0
+        })) != Some(true) { return false; }
+        let Some(c) = pool.allocate(2,Rights::READ,scrub) else { return false; };
+        if c == a || pool.resolve(2,c,Rights::READ) != Some(pa)
+            || pool.resolve(2,c,Rights::WRITE).is_some()
+            || pool.resolve(1,a,Rights::READ).is_some() { return false; }
+        pool.release(2,c,scrub) && pool.release(1,b,scrub)
+            && pool.free_count() == initial && protections_ok()
     }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
@@ -154,6 +231,17 @@ mod boot {
         line(b"BEE:CAPS:PASS");
         if !protections_ok() { line(b"BEE:FAIL"); finish(false); }
         line(b"BEE:WX:PASS");
+        let len = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(boot_mmap_len)) } as usize;
+        if len == 0 || len > memory::MAX_MAP {
+            line(b"BEE:MMAP:REJECT"); finish(false);
+        }
+        let raw = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(boot_mmap).cast::<u8>(),len) };
+        let Ok(map) = memory::MemoryMap::parse(raw) else {
+            line(b"BEE:MMAP:REJECT"); finish(false);
+        };
+        line(b"BEE:MMAP:PASS");
+        if !memory_self_test(&map) { line(b"BEE:FAIL"); finish(false); }
+        line(b"BEE:FRAMES:PASS");
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)

@@ -23,6 +23,39 @@ entry32:
     mov %ax,%es
     mov %ax,%ss
     mov $stack_top,%esp
+    /* QEMU Multiboot laboratory profile: boot metadata in conventional RAM.
+     * Copy before enabling sparse paging; no bootloader pointer survives.
+     * Reject modules (not yet reserved individually) and missing/truncated maps.
+     */
+    cmp $0x1000,%ebx
+    jb halt32
+    cmp $0x100000-52,%ebx
+    ja halt32
+    testl $0x40,(%ebx)
+    jz halt32
+    testl $8,(%ebx)
+    jz 7f
+    cmpl $0,20(%ebx)
+    jne halt32
+7:  mov 44(%ebx),%ecx
+    test %ecx,%ecx
+    jz halt32
+    cmp $4096,%ecx
+    ja halt32
+    mov 48(%ebx),%esi
+    cmp $0x1000,%esi
+    jb halt32
+    mov %esi,%eax
+    add %ecx,%eax
+    jc halt32
+    cmp $0x100000,%eax
+    ja halt32
+    mov %ecx,boot_mmap_len
+    mov $boot_mmap,%edi
+    rep movsb
+.if BEE_FAULT_TEST == 5
+    movl $0,boot_mmap       /* malformed entry size; guest must reject */
+.endif
     mov $0x3f9,%dx
     xor %al,%al
     outb %al,%dx
@@ -51,10 +84,10 @@ entry32:
     jnc halt32
     bt $20,%edx
     jnc halt32                 /* NX is mandatory; no insecure fallback. */
-    /* Explicitly clear all four early page tables. */
+    /* Explicitly clear all five early page tables. */
     mov $pml4,%edi
     xor %eax,%eax
-    mov $(4*4096/4),%ecx
+    mov $(5*4096/4),%ecx
     rep stosl
     mov $pdpt,%eax
     or $3,%eax
@@ -65,6 +98,9 @@ entry32:
     mov $pt,%eax
     or $3,%eax
     mov %eax,pd
+    mov $scratch_pt,%eax
+    or $3,%eax
+    mov %eax,pd+8           /* empty scratch PT at virtual 2 MiB */
     /* Only map image pages in the first 2 MiB, no broad physical alias.
      * Multiboot header and rodata: R/NX; text: RX; data/BSS: RW/NX.
      * Page-table pages themselves are RW/NX; this is not ring-0 isolation.
@@ -174,7 +210,7 @@ probe_instruction:
     jmp fault               /* Returning from a forbidden access is failure. */
 
 page_fault:
-.if BEE_FAULT_TEST == 0
+.if BEE_FAULT_TEST == 0 || BEE_FAULT_TEST == 5
     jmp fault
 .else
     cmpb $1,probe_armed(%rip)
@@ -231,13 +267,18 @@ nx_probe: .byte 0xc3         /* RET if NX is incorrectly absent. */
 probe_armed: .byte 0
 .section .bss,"aw",@nobits
 .align 4096
- .global pml4,pdpt,pd,pt
+ .global pml4,pdpt,pd,pt,scratch_pt
 pml4: .skip 4096
 pdpt: .skip 4096
 pd: .skip 4096
 pt: .skip 4096
+scratch_pt: .skip 4096
 idt: .skip 4096
 .align 16
 stack: .skip 32768
 stack_top:
+.align 8
+.global boot_mmap_len,boot_mmap
+boot_mmap_len: .skip 4
+boot_mmap: .skip 4096
 .section .note.GNU-stack,"",@progbits
