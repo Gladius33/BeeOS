@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "policy": "Mandatory P0 implementation obligations. Status cannot become closed without reviewed reproducible evidence; no untrusted service execution, device assignment or production security claim before applicable gates pass.",
+  "items": [
+    {
+      "id": "P0-ISO",
+      "priority": "P0",
+      "status": "open",
+      "target": "G04B/G05A",
+      "blocks": [
+        "untrusted services",
+        "Triphylax enforcement"
+      ],
+      "requirements": [
+        "Ring-3 task entry/return, TSS RSP0 and IST exception stacks; per-domain virtual mappings, supervisor-only kernel tables, NX/W^X and guard pages",
+        "Syscall entry with validated user pointers, authenticated current-domain identity and capability namespace; no arbitrary privileged I/O or control-register access",
+        "For privileged microkernel domains: monitor-owned VMX/EPT or SVM/NPT; ARM64 EL2/stage-2; independently enforced authorization, no writable executable aliases",
+        "Authenticated boot trust chain and explicit M/firmware TCB"
+      ],
+      "acceptance": [
+        "Negative guest tests: cross-domain read/write/execute, page table write, privileged instruction, forged capability and invalid user pointer denied; other domain survives",
+        "Adversarial privileged-domain tests: attempt to rewrite second-stage mappings or bypass admission; monitor blocks; verify permissions from trusted monitor",
+        "Guard pages and TSS/IST fault handling tested; document QEMU and physical hardware results separately"
+      ],
+      "evidence": []
+    },
+    {
+      "id": "P0-SMP",
+      "priority": "P0",
+      "status": "open",
+      "target": "G04C/G05A",
+      "blocks": [
+        "multi-CPU operation",
+        "concurrent frame reuse",
+        "revocation guarantees"
+      ],
+      "requirements": [
+        "Discover CPUs using ACPI MADT or platform description, AP startup and per-CPU stacks/GDT/TSS/IDT, local APIC or equivalent and IPIs",
+        "Atomic ownership and lock ordering, interrupt-safe queues, per-CPU scheduling, memory ordering and context-switch state including FPU/SIMD",
+        "Acknowledged TLB shootdowns on every relevant CPU; stop/quiesce executing contexts, reject timeout, quarantine frame until CPU and DMA completion",
+        "Per-CPU scratch windows and no alias across concurrent scrubs"
+      ],
+      "acceptance": [
+        "QEMU SMP 2/4 CPUs and physical hardware stress: allocation, IPC and scheduling without double allocation or lost messages",
+        "Adversarial revoke/execute race: no execution after acknowledged revocation, stale translations cannot survive frame reuse",
+        "Timeout and nonresponsive CPU tests fail closed; concurrency model and repeatable stress runs"
+      ],
+      "evidence": []
+    },
+    {
+      "id": "P0-DMA",
+      "priority": "P0",
+      "status": "open",
+      "target": "G05A before G06 device assignment",
+      "blocks": [
+        "untrusted device drivers",
+        "DMA",
+        "Triphylax immutable executable pages"
+      ],
+      "requirements": [
+        "Discover Intel VT-d/ACPI DMAR, AMD IOMMU/IVRS or ARM SMMU/IORT; validate capability and topology; deny device DMA by default before bus mastering",
+        "Monitor-owned IOMMU domain tables, device/requester binding, interrupt remapping, isolation group and reserved-region policy",
+        "Disable or explicitly handle ATS/PASID/PRI, peer-to-peer paths and invalidation; do not assume CPU paging protects DMA",
+        "DMA mapping lifetime and pinned pages, IOTLB invalidation acknowledgement, device quiescence/reset; never recycle on timeout"
+      ],
+      "acceptance": [
+        "DMA-capable virtual device attempts unauthorized read/write and is denied; allowed DMA works only in assigned buffer",
+        "Attempt DMA modification of executable/guardian/page-table memory; verify unchanged bytes and IOMMU faults",
+        "Revocation race and missing-IOMMU tests: deny untrusted device assignment and quarantine on failure; repeat on qualified real hardware"
+      ],
+      "evidence": []
+    },
+    {
+      "id": "P0-REVOKE",
+      "priority": "P0",
+      "status": "open",
+      "target": "G05A after G04B/G04C and DMA foundation",
+      "blocks": [
+        "verified admission",
+        "frame recycling across untrusted domains"
+      ],
+      "requirements": [
+        "Bind A/B/C/M protocol to physical object identity, generation, signed policy epoch and measured immutable bytes",
+        "M independently validates policy and actual measurement; A immutable active reference set; B observation alone not authority; C cannot directly program permissions",
+        "Freeze CPU and DMA writes before admission; revoke execution, synchronize CPU/IOMMU, scrub then retire or reuse; fail closed on partial installation"
+      ],
+      "acceptance": [
+        "Model concurrent admission/revoke/reuse and compromised A/B/C messages; no safety violation in stated bound; publish counterexamples for weakened policies",
+        "Guest and qualified hardware tests for stale signed generation, stale TLB, DMA mutation and interrupted permission installation; compare compact monitor TCB"
+      ],
+      "evidence": []
+    }
+  ]
+}

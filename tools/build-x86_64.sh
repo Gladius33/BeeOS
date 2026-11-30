@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
+python3 tools/check-security-backlog.py
 cargo build --manifest-path kernel/Cargo.toml --locked --release --target x86_64-unknown-none
 names=(bee bee-ro bee-nx bee-null bee-rodata bee-bad-mmap)
 for mode in 0 1 2 3 4 5; do

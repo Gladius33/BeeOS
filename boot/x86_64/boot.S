@@ -152,7 +152,7 @@ entry64:
     mov %ax,%ss
     lea stack_top(%rip),%rsp
     and $-16,%rsp
-    /* Every exception halts the laboratory image; no IRQs enabled. */
+    /* Fail-closed default gates; timer IRQ is installed separately. */
     lea fault(%rip),%rax
     lea idt(%rip),%rdi
     mov $256,%ecx
@@ -178,9 +178,91 @@ entry64:
     movw %r8w,6(%rdi)
     shr $16,%r8
     movl %r8d,8(%rdi)
+    /* Vector 32: legacy PIC IRQ0, lab-only PIT timer. */
+    lea timer_irq(%rip),%rax
+    lea idt+512(%rip),%rdi
+    movw %ax,(%rdi)
+    mov %rax,%r8
+    shr $16,%r8
+    movw %r8w,6(%rdi)
+    shr $16,%r8
+    movl %r8d,8(%rdi)
     lidt idt_ptr(%rip)
     call rust_entry
     jmp fault
+
+/* Legacy PC test only: remap both PICs, mask all except IRQ0, PIT mode 2.
+ * Run with IF=0 at entry and leave IF=0, PIC fully masked at return.
+ * No interrupt handler calls Rust or schedules a task.
+ */
+.global bee_timer_probe
+bee_timer_probe:
+    cli
+    movq $0,irq_ticks(%rip)
+    mov $0xff,%al
+    outb %al,$0x21
+    outb %al,$0xa1
+    mov $0x11,%al
+    outb %al,$0x20
+    outb %al,$0xa0
+    mov $0x20,%al
+    outb %al,$0x21
+    mov $0x28,%al
+    outb %al,$0xa1
+    mov $4,%al
+    outb %al,$0x21
+    mov $2,%al
+    outb %al,$0xa1
+    mov $1,%al
+    outb %al,$0x21
+    outb %al,$0xa1
+    mov $0xff,%al
+    outb %al,$0xa1
+    outb %al,$0x21
+    mov $0x34,%al
+    outb %al,$0x43
+    mov $0x9c,%al             /* divisor 11932: about 100 Hz */
+    outb %al,$0x40
+    mov $0x2e,%al
+    outb %al,$0x40
+    mov $0xfe,%al
+    outb %al,$0x21
+8:  sti
+    hlt
+    cli
+    cmpq $3,irq_ticks(%rip)
+    jb 8b
+    mov $0xff,%al
+    outb %al,$0x21
+    mov irq_ticks(%rip),%rax
+    ret
+
+timer_irq:
+    push %rax
+    incq irq_ticks(%rip)
+    mov $0x20,%al
+    outb %al,$0x20
+    pop %rax
+    iretq
+
+/* SysV64 cooperative stack dispatch, no suspended task context.
+ * (stack_top, entry, runtime, args) -> callback result.
+ * r12 is callee-saved by Rust; preserve it on the original stack.
+ * IRQs remain disabled. No unwinding may cross this boundary.
+ */
+.global bee_run_task
+bee_run_task:
+    push %r12
+    mov %rsp,%r12
+    mov %rdi,%rsp
+    and $-16,%rsp
+    mov %rsi,%rax
+    mov %rdx,%rdi
+    mov %rcx,%rsi
+    call *%rax
+    mov %r12,%rsp
+    pop %r12
+    ret
 
 /* Separate test images; arm only immediately before the deliberate access. */
 .global bee_fault_probe
@@ -281,4 +363,12 @@ stack_top:
 .global boot_mmap_len,boot_mmap
 boot_mmap_len: .skip 4
 boot_mmap: .skip 4096
+.align 8
+irq_ticks: .skip 8
+.align 4096
+.global task_stack_a,task_stack_a_top,task_stack_b,task_stack_b_top
+task_stack_a: .skip 16384
+task_stack_a_top:
+task_stack_b: .skip 16384
+task_stack_b_top:
 .section .note.GNU-stack,"",@progbits
