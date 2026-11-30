@@ -1,0 +1,3 @@
+# G04B.1 — fixed CPL3 witness
+
+A dedicated page of fixed assembly executes at CPL3 with a dedicated RW/NX stack. The kernel installs a TSS with RSP0 and no I/O bitmap, a DPL3 interrupt gate, and temporary precise fault handlers. Only two leaf mappings become user-accessible; the supervisor page-table read and RX write must fault with exact error codes and addresses. CLI must fault with #GP. The kernel restores leaf and ancestor U/S bits and reloads CR3 before returning to Rust, which checks the original page protections. This is a fixed test, not a general syscall interface: no arbitrary code, independent address spaces, IST, guard pages, preemption, DMA protection or SMP. The P0 obligations remain open.

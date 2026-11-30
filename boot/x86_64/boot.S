@@ -264,6 +264,179 @@ bee_run_task:
     pop %r12
     ret
 
+/* G04B.1: fixed ring-3 witnesses, not a general user loader.
+ * Separate writable GDT for LTR busy bit, TSS RSP0, dedicated entry stack.
+ * All other leaves remain supervisor-only. No IRQs or DMA in this lab.
+ */
+.global bee_user_probe
+bee_user_probe:
+    cli
+    mov %rsp,user_saved_rsp(%rip)
+    lea user_tss(%rip),%rax
+    lea user_gdt+40(%rip),%rdi
+    movw $103,(%rdi)
+    movw %ax,2(%rdi)
+    shr $16,%rax
+    movb %al,4(%rdi)
+    movb $0x89,5(%rdi)
+    movb $0,6(%rdi)
+    movb %ah,7(%rdi)
+    shr $16,%rax
+    movl %eax,8(%rdi)
+    lea user_entry_stack_top(%rip),%rax
+    mov %rax,user_tss+4(%rip)
+    movw $104,user_tss+102(%rip)
+    lgdt user_gdt_ptr(%rip)
+    mov $0x28,%ax
+    ltr %ax
+    /* Install DPL3 interrupt gate and precise user fault gates. */
+    lea user_syscall(%rip),%rax
+    lea idt+2048(%rip),%rdi
+    mov $0xee,%edx
+    call user_gate
+    lea user_gp(%rip),%rax
+    lea idt+208(%rip),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    lea user_pf(%rip),%rax
+    lea idt+224(%rip),%rdi
+    call user_gate
+    orq $4,pml4(%rip)
+    orq $4,pdpt(%rip)
+    orq $4,pd(%rip)
+    lea user_code(%rip),%rax
+    shr $12,%rax
+    lea pt(%rip),%rdx
+    orq $4,(%rdx,%rax,8)
+    lea user_stack(%rip),%rax
+    shr $12,%rax
+    orq $4,(%rdx,%rax,8)
+    mov %cr3,%rax
+    mov %rax,%cr3
+    movq $0,user_phase(%rip)
+    lea user_code(%rip),%rax
+user_enter:
+    pushq $0x23
+    lea user_stack_top(%rip),%rcx
+    push %rcx
+    pushq $2
+    pushq $0x1b
+    push %rax
+    iretq
+user_gate:
+    movw %ax,(%rdi)
+    movw $8,2(%rdi)
+    movb $0,4(%rdi)
+    movb %dl,5(%rdi)
+    shr $16,%rax
+    movw %ax,6(%rdi)
+    shr $16,%rax
+    movl %eax,8(%rdi)
+    movl $0,12(%rdi)
+    ret
+user_syscall:
+    cmpq $0,user_phase(%rip)
+    jne fault
+    cmpq $0x1b,8(%rsp)
+    jne fault
+    cmpq $0x23,32(%rsp)
+    jne fault
+    lea user_after_int(%rip),%rcx
+    cmp %rcx,(%rsp)
+    jne fault
+    cmp $0x424545,%eax
+    jne fault
+    movq $1,user_phase(%rip)
+    iretq
+user_gp:
+    cmpq $1,user_phase(%rip)
+    jne fault
+    cmpq $0,(%rsp)
+    jne fault
+    cmpq $0x1b,16(%rsp)
+    jne fault
+    lea user_cli(%rip),%rax
+    cmp %rax,8(%rsp)
+    jne fault
+    movq $2,user_phase(%rip)
+    lea user_read(%rip),%rax
+    mov %rax,8(%rsp)
+    add $8,%rsp
+    iretq
+user_pf:
+    cmpq $0x1b,16(%rsp)
+    jne fault
+    mov %cr2,%rax
+    cmpq $2,user_phase(%rip)
+    jne 9f
+    cmpq $5,(%rsp)
+    jne fault
+    lea pml4(%rip),%rcx
+    cmp %rcx,%rax
+    jne fault
+    lea user_read(%rip),%rcx
+    cmp %rcx,8(%rsp)
+    jne fault
+    movq $3,user_phase(%rip)
+    lea user_write(%rip),%rax
+    mov %rax,8(%rsp)
+    add $8,%rsp
+    iretq
+9:  cmpq $3,user_phase(%rip)
+    jne fault
+    cmpq $7,(%rsp)
+    jne fault
+    lea user_code(%rip),%rcx
+    cmp %rcx,%rax
+    jne fault
+    lea user_write(%rip),%rcx
+    cmp %rcx,8(%rsp)
+    jne fault
+    /* Restore supervisor-only mapping and original fault gates. */
+    lea pt(%rip),%rdx
+    lea user_code(%rip),%rax
+    shr $12,%rax
+    andq $-5,(%rdx,%rax,8)
+    lea user_stack(%rip),%rax
+    shr $12,%rax
+    andq $-5,(%rdx,%rax,8)
+    andq $-5,pml4(%rip)
+    andq $-5,pdpt(%rip)
+    andq $-5,pd(%rip)
+    mov %cr3,%rax
+    mov %rax,%cr3
+    lea page_fault(%rip),%rax
+    lea idt+224(%rip),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    lea fault(%rip),%rax
+    lea idt+208(%rip),%rdi
+    call user_gate
+    lea fault(%rip),%rax
+    lea idt+2048(%rip),%rdi
+    call user_gate
+    mov $0x10,%ax
+    mov %ax,%ss
+    mov %ax,%ds
+    mov %ax,%es
+    mov user_saved_rsp(%rip),%rsp
+    mov $1,%eax
+    ret
+
+/* Entire dedicated RX page; no kernel instructions share its user leaf. */
+.balign 4096
+user_code:
+    mov $0x424545,%eax
+    int $0x80
+user_after_int:
+user_cli:
+    cli
+user_read:
+    mov pml4(%rip),%rax
+user_write:
+    movb $0,user_code(%rip)
+    ud2
+.balign 4096
 /* Separate test images; arm only immediately before the deliberate access. */
 .global bee_fault_probe
 bee_fault_probe:
@@ -347,6 +520,13 @@ ro_probe: .byte 0x42
 .section .data,"aw",@progbits
 nx_probe: .byte 0xc3         /* RET if NX is incorrectly absent. */
 probe_armed: .byte 0
+.align 8
+user_gdt:
+    .quad 0,0x00af9b000000ffff,0x00cf93000000ffff,0x00affb000000ffff,0x00cff3000000ffff,0,0
+user_gdt_end:
+user_gdt_ptr:
+    .word user_gdt_end-user_gdt-1
+    .quad user_gdt
 .section .bss,"aw",@nobits
 .align 4096
  .global pml4,pdpt,pd,pt,scratch_pt
@@ -371,4 +551,14 @@ task_stack_a: .skip 16384
 task_stack_a_top:
 task_stack_b: .skip 16384
 task_stack_b_top:
+.align 4096
+user_stack: .skip 4096
+user_stack_top:
+user_entry_stack: .skip 16384
+user_entry_stack_top:
+.align 16
+user_tss: .skip 104
+.align 8
+user_saved_rsp: .skip 8
+user_phase: .skip 8
 .section .note.GNU-stack,"",@progbits

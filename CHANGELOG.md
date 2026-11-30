@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04B.1
+- Add fixed ring-3 execution witness using TSS RSP0 and DPL3 interrupt gate.
+- Require precise user #GP for CLI and #PF for supervisor page read and user RX write; restore supervisor-only mapping and prior gates.
+- Preserve all prior guest tests. Full domain isolation, IST, preemption and syscall ABI remain open.
+
 ## Unreleased — G04
 - Add real legacy PIC/PIT IRQ0 delivery, IRETQ, EOI and three-tick guest probe.
 - Add bounded cooperative actor runtime, round-robin dispatch, endpoint ACLs, FIFO backpressure, blocked receiver wakeup and non-reused identities.

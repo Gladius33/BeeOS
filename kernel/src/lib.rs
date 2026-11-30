@@ -103,6 +103,7 @@ mod boot {
         static __bss_end: u8;
         fn bee_fault_probe();
         fn bee_timer_probe() -> u64;
+        fn bee_user_probe() -> u64;
         static task_stack_a: u8;
         static task_stack_a_top: u8;
         static task_stack_b: u8;
@@ -322,6 +323,10 @@ mod boot {
         line(b"BEE:IRQ:PASS");
         if !runtime_self_test() { line(b"BEE:FAIL"); finish(false); }
         line(b"BEE:IPC:SCHED:PASS");
+        if unsafe { bee_user_probe() } != 1 || !protections_ok() {
+            line(b"BEE:FAIL"); finish(false);
+        }
+        line(b"BEE:RING3:PASS");
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)

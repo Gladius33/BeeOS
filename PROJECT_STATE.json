@@ -1,9 +1,9 @@
 {
-  "milestone": "G04",
+  "milestone": "G04B.1",
   "status": "proposed",
-  "source_baseline": "G03 merged e27c7118; PR #3 CI 46417566433 passed",
-  "next": "G04B isolated ring-3 execution before G05 enforcement; G04C SMP and G05A IOMMU mandatory tracked P0",
-  "security_claim": "single-BSP IRQ laboratory; cooperative actor dispatch on separate supervisor stacks and logical ACL; no service hardware isolation",
+  "source_baseline": "G04 merged 3749fc2; post-merge CI 46419156288 passed",
+  "next": "G04B.2 separate address spaces, guarded stacks, IST and validated syscall ABI; preemption remains open",
+  "security_claim": "fixed ring-3 witnesses only; no general untrusted execution or independent service domains",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }
