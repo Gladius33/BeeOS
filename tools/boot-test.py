@@ -21,7 +21,7 @@ def run_case(name, expected):
         sys.exit(f"{name}: guest timed out")
     log = r.stdout.decode(errors="replace")
     print(f"=== {name} ===\n{log}")
-    markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:WX:PASS"]
+    markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:TRIPHYLAX:MODEL:PASS", "BEE:WX:PASS"]
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
         if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
