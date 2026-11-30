@@ -106,6 +106,7 @@ mod boot {
         fn bee_user_probe() -> u64;
         fn bee_domain_probe() -> u64;
         fn bee_preempt_probe() -> u64;
+        fn bee_smp_probe() -> u64;
         static task_stack_a: u8;
         static task_stack_a_top: u8;
         static task_stack_b: u8;
@@ -338,6 +339,9 @@ mod boot {
         }
         line(b"BEE:PREEMPT:PASS");
         line(b"BEE:FXCAP:PASS");
+        let smp = unsafe { bee_smp_probe() };
+        if smp > 1 || !protections_ok() { line(b"BEE:FAIL"); finish(false); }
+        if smp == 1 { line(b"BEE:SMP:SHOOTDOWN:PASS"); }
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)

@@ -25,14 +25,14 @@
       "evidence": [
         "G04B.1 merged f5710d4; post-merge CI 46434713564 passed; fixed CPL3 witness only",
         "G04B.2a merged d555935; post-merge CI 46454486775 passed; fixed two-domain witness only",
-        "G04B.3a merged 5013031; PR CI 46454794415 passed; fixed timer integer context witness",
-        "G04B.3b/G04B.2b partial proposed: x87/SSE state and root-bound capability check; CI pending; not closure evidence"
+        "G04B.3a merged 5013031; post-merge CI 46454941481 passed; fixed timer integer context witness",
+        "G04B.3b/G04B.2b partial merged 7dde0dc; PR CI 46455246630 passed; legacy x87/SSE state and root-bound capability check; not closure evidence"
       ]
     },
     {
       "id": "P0-SMP",
       "priority": "P0",
-      "status": "open",
+      "status": "in-progress",
       "target": "G04C/G05A",
       "blocks": [
         "multi-CPU operation",
@@ -50,7 +50,9 @@
         "Adversarial revoke/execute race: no execution after acknowledged revocation, stale translations cannot survive frame reuse",
         "Timeout and nonresponsive CPU tests fail closed; concurrency model and repeatable stress runs"
       ],
-      "evidence": []
+      "evidence": [
+        "G04C.1 proposed: fixed 2/4-vCPU xAPIC AP startup, private AP stacks, atomic progress and IPI-acknowledged TLB replacement witness; CI pending; no frame reuse or closure evidence"
+      ]
     },
     {
       "id": "P0-DMA",

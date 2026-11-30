@@ -1023,6 +1023,347 @@ preempt_user_fail:
 preempt_code_end:
 .balign 4096
 
+
+/* G04C.1: QEMU pc/xAPIC-only AP startup and acknowledged shootdown.
+ * Only enabled in explicit 2/4-vCPU images, contiguous APIC IDs 0..N-1.
+ * 0x8000 trampoline is reserved by this laboratory profile, not a general
+ * firmware allocation. No arbitrary service or device is active.
+ */
+.global bee_smp_probe
+bee_smp_probe:
+.if BEE_FAULT_TEST == 6 || BEE_FAULT_TEST == 7
+    cli
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov $1,%eax
+    cpuid
+    bt $9,%edx
+    jnc fault
+    shr $24,%ebx
+    test %ebx,%ebx
+    jne fault
+    mov $0x1b,%ecx
+    rdmsr
+    test %edx,%edx
+    jne fault
+    and $0xfffffdff,%eax   /* ignore BSP bit only */
+    cmp $0xfee00800,%eax  /* enabled xAPIC, not x2APIC */
+    jne fault
+    movq $0,ap_ready(%rip)
+    movq $0,ap_ack(%rip)
+    movq $0,ap_counter(%rip)
+    movq $0x1234,ap_old_page(%rip)
+    movq $0x5678,ap_new_page(%rip)
+
+    /* Private AP hierarchy. No user-accessible leaf or broad identity map. */
+    lea ap_root(%rip),%rdi
+    mov $(5*512),%ecx
+    xor %eax,%eax
+    rep stosq
+    lea ap_root(%rip),%r8
+    lea 4096(%r8),%rax
+    or $3,%rax
+    mov %rax,(%r8)
+    lea 8192(%r8),%rax
+    or $3,%rax
+    mov %rax,4096(%r8)
+    lea 12288(%r8),%rax
+    or $3,%rax
+    mov %rax,8192(%r8)
+    lea 16384(%r8),%rax
+    or $3,%rax
+    mov %rax,8200(%r8)
+    lea pt(%rip),%rsi
+    lea 12288(%r8),%rdi
+    mov $512,%ecx
+    rep movsq
+    movq $0x8001,12288+64(%r8)  /* RX trampoline in AP root only */
+    mov $0xfee0001b,%eax
+    bts $63,%rax
+    mov %rax,16384(%r8)        /* APIC MMIO UC, supervisor RW/NX */
+    lea ap_old_page(%rip),%rax
+    or $1,%rax
+    bts $63,%rax
+    mov %rax,16392(%r8)        /* test VA 0x201000, R/NX */
+
+    /* Copy trampoline through temporary supervisor RW/NX mapping. */
+    cmpq $0,scratch_pt(%rip)
+    jne fault
+    mov $0x8003,%eax
+    bts $63,%rax
+    mov %rax,scratch_pt(%rip)
+    invlpg 0x200000
+    mov $0x200000,%edi
+    mov $512,%ecx
+    xor %eax,%eax
+    rep stosq
+    mov $0x200000,%edi
+    lea ap_trampoline(%rip),%rsi
+    mov $(ap_trampoline_end-ap_trampoline),%ecx
+    rep movsb
+    movq $0,scratch_pt(%rip)
+    invlpg 0x200000
+
+    lea ap_ipi(%rip),%rax
+    lea idt+3856(%rip),%rdi   /* vector 0xf1 */
+    mov $0x8e,%edx
+    call user_gate
+    lea ap_spurious(%rip),%rax
+    lea idt+4080(%rip),%rdi
+    call user_gate
+    mov $0xfee0001b,%eax
+    bts $63,%rax
+    mov %rax,scratch_pt(%rip)
+    invlpg 0x200000
+    movl $0x1ff,0x2000f0
+    movl $0,0x200080
+    mov $1,%r12d
+.if BEE_FAULT_TEST == 6
+    mov $1,%r13d
+    mov $2,%r14d
+.else
+    mov $3,%r13d
+    mov $14,%r14d
+.endif
+ap_launch_next:
+    mov %r12d,%edi
+    mov $0xc500,%esi          /* directed INIT assert, level */
+    call ap_send
+    call ap_delay
+    mov %r12d,%edi
+    mov $0x8500,%esi          /* INIT deassert */
+    call ap_send
+    call ap_delay
+    mov %r12d,%edi
+    mov $0x608,%esi           /* SIPI vector 8 -> physical 0x8000 */
+    call ap_send
+    call ap_delay
+    bt %r12,ap_ready(%rip)
+    jc ap_launched
+    mov %r12d,%edi
+    mov $0x608,%esi
+    call ap_send
+    mov $20000000,%ecx
+ap_wait_ready:
+    bt %r12,ap_ready(%rip)
+    jc ap_launched
+    pause
+    loop ap_wait_ready
+    jmp fault
+ap_launched:
+    inc %r12d
+    cmp %r13d,%r12d
+    jbe ap_launch_next
+    cmp %r14,ap_ready(%rip)
+    jne fault
+    /* Every AP primed its TLB with the old R/NX translation. Publish a
+     * new leaf and send each AP an IPI. Do not reuse the old frame.
+     */
+    lea ap_new_page(%rip),%rax
+    or $1,%rax
+    bts $63,%rax
+    mov %rax,ap_root+16392(%rip)
+    mfence
+    mov $1,%r12d
+ap_shoot_next:
+    mov %r12d,%edi
+    mov $0xf1,%esi
+    call ap_send
+    inc %r12d
+    cmp %r13d,%r12d
+    jbe ap_shoot_next
+    mov $20000000,%ecx
+ap_wait_ack:
+    cmp %r14,ap_ack(%rip)
+    je ap_all_acked
+    pause
+    loop ap_wait_ack
+    jmp fault
+ap_all_acked:
+    mov %r13,%rax
+    shl $10,%rax
+    cmp %rax,ap_counter(%rip)
+    jne fault
+    /* No further work on APs; they halt with IF=0 after acknowledgement.
+     * Keep their private root and test frames reserved until QEMU exits.
+     */
+    movl $0xff,0x2000f0
+    movq $0,scratch_pt(%rip)
+    invlpg 0x200000
+    mov $1,%eax
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+/* bounded xAPIC ICR delivery status, destination from trusted lab ID. */
+ap_send:
+    mov $2000000,%ecx
+1:  testl $0x1000,0x200300
+    jz 2f
+    pause
+    loop 1b
+    jmp fault
+2:  shl $24,%edi
+    mov %edi,0x200310
+    mov %esi,0x200300
+    mov $2000000,%ecx
+3:  testl $0x1000,0x200300
+    jz 4f
+    pause
+    loop 3b
+    jmp fault
+4:  ret
+
+/* PIT channel 2 one-shot (~10 ms), bounded, speaker disabled. */
+ap_delay:
+    inb $0x61,%al
+    and $0xfc,%al
+    outb %al,$0x61
+    mov $0xb0,%al
+    outb %al,$0x43
+    mov $0x9c,%al
+    outb %al,$0x42
+    mov $0x2e,%al
+    outb %al,$0x42
+    inb $0x61,%al
+    or $1,%al
+    outb %al,$0x61
+    mov $10000000,%ecx
+1:  inb $0x61,%al
+    test $0x20,%al
+    jnz 2f
+    pause
+    loop 1b
+    jmp fault
+2:  ret
+
+/* AP enters here in long mode, no inherited BSP stack. */
+ap_kernel_entry:
+    cli
+    cld
+    mov $0x10,%ax
+    mov %ax,%ds
+    mov %ax,%es
+    mov %ax,%ss
+    mov $1,%eax
+    cpuid
+    shr $24,%ebx
+    mov %ebx,%r12d
+    test %r12d,%r12d
+    jz fault
+.if BEE_FAULT_TEST == 6
+    cmp $1,%r12d
+.else
+    cmp $3,%r12d
+.endif
+    ja fault
+    lea ap_stacks(%rip),%rsp
+    mov %r12,%rax
+    shl $13,%rax
+    add %rax,%rsp
+    lidt idt_ptr(%rip)
+    mov %cr3,%rax
+    lea ap_root(%rip),%rcx
+    cmp %rcx,%rax
+    jne fault
+    mov %cr0,%rax
+    bt $16,%rax
+    jnc fault
+    movl $0x1ff,0x2000f0
+    movl $0,0x200080
+    cmpq $0x1234,0x201000
+    jne fault
+    mov $1024,%ecx
+1:  lock incq ap_counter(%rip)
+    loop 1b
+    lock btsq %r12,ap_ready(%rip)
+    jc fault
+    /* IRQ handler invalidates and observes the replacement translation. */
+    sti
+2:  hlt
+    jmp 2b
+
+ap_ipi:
+    push %rax
+    push %rcx
+    mov %cr3,%rax
+    lea ap_root(%rip),%rcx
+    cmp %rcx,%rax
+    jne fault
+    invlpg 0x201000
+    cmpq $0x5678,0x201000
+    jne fault
+    movl $0,0x2000b0
+    /* Clear saved IF: after IRET the AP stays halted, no further work. */
+    andq $-513,32(%rsp)       /* two pushed regs + RIP, CS, RFLAGS */
+    lock btsq %r12,ap_ack(%rip)
+    jc fault
+    pop %rcx
+    pop %rax
+    iretq
+ap_spurious:
+    iretq
+
+/* Position-independent low trampoline with fixed laboratory physical base.
+ * All absolute external symbols are resolved by the original linker.
+ */
+.balign 16
+ap_trampoline:
+.code16
+    cli
+    cld
+    mov %cs,%ax
+    mov %ax,%ds
+    lgdt (ap_gdtr-ap_trampoline)
+    mov %cr0,%eax
+    or $1,%eax
+    mov %eax,%cr0
+    ljmpl $0x18,$(0x8000+ap_pm-ap_trampoline)
+.code32
+ap_pm:
+    mov $0x10,%ax
+    mov %ax,%ds
+    mov %ax,%es
+    mov %ax,%ss
+    mov %cr4,%eax
+    or $0x20,%eax
+    mov %eax,%cr4
+    mov $ap_root,%eax
+    mov %eax,%cr3
+    mov $0xc0000080,%ecx
+    rdmsr
+    or $0x900,%eax
+    wrmsr
+    mov %cr0,%eax
+    or $0x80010000,%eax
+    mov %eax,%cr0
+    ljmpl $0x08,$(0x8000+ap_lm-ap_trampoline)
+.code64
+ap_lm:
+    movabs $ap_kernel_entry,%rax
+    jmp *%rax
+.balign 8
+ap_gdt:
+    .quad 0,0x00af9b000000ffff,0x00cf93000000ffff,0x00cf9b000000ffff
+ap_gdt_end:
+ap_gdtr:
+    .word ap_gdt_end-ap_gdt-1
+    .long 0x8000+ap_gdt-ap_trampoline
+ap_trampoline_end:
+.if (ap_trampoline_end-ap_trampoline) > 4096
+    .error "AP trampoline exceeds reserved page"
+.endif
+.else
+    xor %eax,%eax
+    ret
+.endif
+
 /* Separate test images; arm only immediately before the deliberate access. */
 .global bee_fault_probe
 bee_fault_probe:
@@ -1180,4 +1521,16 @@ preempt_ticks: .skip 8
 preempt_fx_a: .skip 512
 preempt_fx_b: .skip 512
 preempt_fx_kernel: .skip 512
+
+.if BEE_FAULT_TEST == 6 || BEE_FAULT_TEST == 7
+.balign 4096
+ap_root: .skip 20480
+ap_old_page: .skip 4096
+ap_new_page: .skip 4096
+ap_stacks: .skip 24576
+.balign 8
+ap_ready: .skip 8
+ap_ack: .skip 8
+ap_counter: .skip 8
+.endif
 .section .note.GNU-stack,"",@progbits
