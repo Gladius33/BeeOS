@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04C.2
+- Add bounded Rust ACPI RSDP/RSDT/XSDT/MADT discovery and checksum validation; select enabled xAPIC IDs with BSP first, reject duplicate, malformed and unsupported topologies.
+- Read firmware through a temporary supervisor R/NX window; target actual MADT IDs for INIT/SIPI and shootdown, map APIC IDs to bounded logical stack slots.
+- Add five host parser tests and require BEE:ACPI:MADT:PASS in both SMP boots. Existing eight boot cases retained. Fixed 128 MiB SeaBIOS profile and four-CPU capacity remain; per-CPU runtime, general firmware reservation and physical qualification open.
+
 ## Unreleased — G04B.2b
 - Add a bounded Rust domain registry, trusted root-derived read authorization, checked span, generation-tagged handles, physical-range overlap checks and permanent quarantine on failed scrub or generation exhaustion.
 - Run both CPL3 domains twice, reject foreign and stale-generation handles in the actual syscall entry, switch back to base CR3 before wiping and verifying all private pages and page tables, then reprovision the reserved slots.

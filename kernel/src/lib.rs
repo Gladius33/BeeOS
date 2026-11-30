@@ -7,6 +7,8 @@ mod memory;
 mod runtime;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod domain;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod acpi;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -112,7 +114,8 @@ mod boot {
         static domain_a_data: u8;
         static domain_b_data: u8;
         fn bee_preempt_probe() -> u64;
-        fn bee_smp_probe() -> u64;
+        fn bee_smp_expected() -> u64;
+        fn bee_smp_probe(ids: *const u8, count: usize) -> u64;
         static task_stack_a: u8;
         static task_stack_a_top: u8;
         static task_stack_b: u8;
@@ -341,6 +344,32 @@ mod boot {
         }
         protections_ok()
     }
+    // QEMU pc/SeaBIOS 128 MiB profile. Read only conventional RAM, BIOS
+    // window or bounded high RAM. Never map arbitrary firmware MMIO pointers.
+    // One active BSP, IRQ masked, no device assignment. No mapping survives.
+    fn firmware_read(mut addr:u64,mut out:&mut[u8])->bool {
+        let Some(end)=addr.checked_add(out.len() as u64) else {return false;};
+        if !((addr>=0x400 && end<=0xa0000) || (addr>=0xe0000 && end<=0x100000) ||
+             (addr>=0x100000 && end<=128*1024*1024)) {return false;}
+        let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
+        let va=0x200000usize;
+        while !out.is_empty() {
+            let off=(addr&4095) as usize;
+            let n=core::cmp::min(4096-off,out.len());
+            unsafe {
+                if core::ptr::read_volatile(pte)!=0 {return false;}
+                core::ptr::write_volatile(pte,(addr&!4095)|1|(1u64<<63));
+                asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+                for (i,v) in out[..n].iter_mut().enumerate() {
+                    *v=core::ptr::read_volatile((va+off+i) as *const u8);
+                }
+                core::ptr::write_volatile(pte,0);
+                asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            }
+            addr+=n as u64;out=&mut out[n..];
+        }
+        true
+    }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
         line(b"BEE:RUST64");
@@ -390,9 +419,15 @@ mod boot {
         }
         line(b"BEE:PREEMPT:PASS");
         line(b"BEE:FXCAP:PASS");
-        let smp = unsafe { bee_smp_probe() };
-        if smp > 1 || !protections_ok() { line(b"BEE:FAIL"); finish(false); }
-        if smp == 1 { line(b"BEE:SMP:SHOOTDOWN:PASS"); }
+        let expected=unsafe{bee_smp_expected()};
+        if expected!=0 {
+            let bsp=(unsafe { core::arch::x86_64::__cpuid(1) }.ebx>>24) as u8;
+            let Ok(t)=acpi::discover(&mut firmware_read,bsp) else {line(b"BEE:ACPI:REJECT");finish(false);};
+            if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
+            line(b"BEE:ACPI:MADT:PASS");
+            if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() {line(b"BEE:FAIL");finish(false);}
+            line(b"BEE:SMP:SHOOTDOWN:PASS");
+        }
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)
