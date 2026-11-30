@@ -426,6 +426,7 @@ mod boot {
             if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
             line(b"BEE:ACPI:MADT:PASS");
             if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() {line(b"BEE:FAIL");finish(false);}
+            line(b"BEE:SMP:CPU_LOCAL:PASS");
             line(b"BEE:SMP:SHOOTDOWN:PASS");
         }
         unsafe { bee_fault_probe(); }

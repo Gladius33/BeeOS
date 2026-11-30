@@ -1111,6 +1111,8 @@ bee_smp_probe:
     movq $0,ap_ready(%rip)
     movq $0,ap_ack(%rip)
     movq $0,ap_counter(%rip)
+    movq $0,ap_guard_normal(%rip)
+    movq $0,ap_guard_ist(%rip)
     movq $0x1234,ap_old_page(%rip)
     movq $0x5678,ap_new_page(%rip)
 
@@ -1136,6 +1138,19 @@ bee_smp_probe:
     lea 12288(%r8),%rdi
     mov $512,%ecx
     rep movsq
+    /* Each AP has 32 KiB of reserved stack space:
+     * guard, normal(2 pages), guard, IST(2 pages), guard, guard.
+     * Remove all four guard leaves before any AP enters this root. */
+    lea ap_stacks(%rip),%rax
+    mov $3,%ecx
+1:  mov %rax,%rdx
+    shr $12,%rdx
+    movq $0,12288(%r8,%rdx,8)
+    movq $0,12312(%r8,%rdx,8)
+    movq $0,12336(%r8,%rdx,8)
+    movq $0,12344(%r8,%rdx,8)
+    add $32768,%rax
+    loop 1b
     movq $0x8001,12288+64(%r8)  /* RX trampoline in AP root only */
     mov $0xfee0001b,%eax
     bts $63,%rax
@@ -1222,6 +1237,10 @@ ap_launched:
     cmp %r13d,%r12d
     jbe ap_launch_next
     cmp %r14,ap_ready(%rip)
+    jne fault
+    cmp %r14,ap_guard_normal(%rip)
+    jne fault
+    cmp %r14,ap_guard_ist(%rip)
     jne fault
     /* Every AP primed its TLB with the old R/NX translation. Publish a
      * new leaf and send each AP an IPI. Do not reuse the old frame.
@@ -1329,11 +1348,102 @@ ap_kernel_entry:
     inc %r12d
     jmp 1b
 2:
-    lea ap_stacks(%rip),%rsp
-    mov %r12,%rax
-    shl $13,%rax
-    add %rax,%rsp
-    lidt idt_ptr(%rip)
+    /* r12: logical slot 1..3; r13: own stack reservation base.
+     * r14 and r15 retain own GDT and IDT bases, respectively. */
+    lea ap_stacks(%rip),%r13
+    lea -1(%r12),%rax
+    shl $15,%rax
+    add %rax,%r13
+    lea 0x3000(%r13),%rsp
+    lea ap_gdts(%rip),%r14
+    lea -1(%r12),%rax
+    shl $6,%rax
+    add %rax,%r14
+    lea ap_tsses(%rip),%r10
+    lea -1(%r12),%rax
+    shl $7,%rax
+    add %rax,%r10
+    lea ap_idts(%rip),%r15
+    lea -1(%r12),%rax
+    shl $12,%rax
+    add %rax,%r15
+
+    /* Private writable GDT: flat code/data and a 64-bit TSS descriptor.
+     * Copy original kernel descriptors, not another AP's busy TSS. */
+    lea ap_gdt(%rip),%rsi
+    mov %r14,%rdi
+    mov $4,%ecx
+    rep movsq
+    mov %r10,%rdi
+    xor %eax,%eax
+    mov $16,%ecx
+    rep stosq
+    mov %rsp,4(%r10)           /* RSP0 */
+    lea 0x6000(%r13),%rax
+    mov %rax,36(%r10)          /* IST1 */
+    movw $104,102(%r10)        /* no I/O bitmap */
+    mov %r10,%rax
+    movw $103,32(%r14)
+    movw %ax,34(%r14)
+    shr $16,%rax
+    movb %al,36(%r14)
+    movb $0x89,37(%r14)
+    movb $0,38(%r14)
+    movb %ah,39(%r14)
+    shr $16,%rax
+    movl %eax,40(%r14)
+    movl $0,44(%r14)
+    sub $16,%rsp
+    movw $47,(%rsp)
+    mov %r14,2(%rsp)
+    lgdt (%rsp)
+    mov $0x20,%ax
+    ltr %ax
+    str %ax
+    cmp $0x20,%ax
+    jne fault
+    sgdt (%rsp)
+    cmpw $47,(%rsp)
+    jne fault
+    cmp %r14,2(%rsp)
+    jne fault
+    testb $2,37(%r14)         /* LTR must set busy bit */
+    jz fault
+
+    /* Private IDT; both expected #PF and shootdown IPI use IST1.
+     * Default unexpected exceptions retain the global fail-closed handler. */
+    lea idt(%rip),%rsi
+    mov %r15,%rdi
+    mov $512,%ecx
+    rep movsq
+    lea ap_guard_fault(%rip),%rax
+    lea 224(%r15),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    movb $1,228(%r15)
+    movb $1,3860(%r15)
+    movw $4095,(%rsp)
+    mov %r15,2(%rsp)
+    lidt (%rsp)
+    sidt (%rsp)
+    cmpw $4095,(%rsp)
+    jne fault
+    cmp %r15,2(%rsp)
+    jne fault
+    add $16,%rsp
+
+    /* Fault on actual unmapped normal and IST lower guards.
+     * Both must arrive on this AP's dedicated IST stack. */
+    mov %r13,%rax
+ap_guard_normal_insn:
+    mov (%rax),%rcx
+    jmp fault
+ap_guard_normal_resume:
+    lea 0x3000(%r13),%rax
+ap_guard_ist_insn:
+    mov (%rax),%rcx
+    jmp fault
+ap_guard_ist_resume:
     mov %cr3,%rax
     lea ap_root(%rip),%rcx
     cmp %rcx,%rax
@@ -1355,9 +1465,59 @@ ap_kernel_entry:
 2:  hlt
     jmp 2b
 
+/* Precise same-CPL fault on IST1: error, RIP, CS, flags, old RSP, SS.
+ * Three saved registers add 24 bytes. No register survives clobbered. */
+ap_guard_fault:
+    push %rax
+    push %rcx
+    push %rdx
+    lea 0x6000-72(%r13),%rax
+    cmp %rax,%rsp
+    jne fault
+    cmpq $0,24(%rsp)
+    jne fault
+    cmpq $8,40(%rsp)
+    jne fault
+    lea 0x3000(%r13),%rax
+    cmp %rax,56(%rsp)
+    jne fault
+    mov %cr2,%rax
+    lea ap_guard_normal_insn(%rip),%rcx
+    cmp %rcx,32(%rsp)
+    jne 1f
+    cmp %r13,%rax
+    jne fault
+    lock btsq %r12,ap_guard_normal(%rip)
+    jc fault
+    lea ap_guard_normal_resume(%rip),%rdx
+    jmp 2f
+1:  lea ap_guard_ist_insn(%rip),%rcx
+    cmp %rcx,32(%rsp)
+    jne fault
+    lea 0x3000(%r13),%rcx
+    cmp %rcx,%rax
+    jne fault
+    lock btsq %r12,ap_guard_ist(%rip)
+    jc fault
+    lea ap_guard_ist_resume(%rip),%rdx
+2:  mov %rdx,32(%rsp)
+    pop %rdx
+    pop %rcx
+    pop %rax
+    add $8,%rsp
+    iretq
+
 ap_ipi:
     push %rax
     push %rcx
+    lea 0x6000-56(%r13),%rax
+    cmp %rax,%rsp
+    jne fault
+    cmpq $8,24(%rsp)
+    jne fault
+    lea 0x3000(%r13),%rax
+    cmp %rax,40(%rsp)
+    jne fault
     mov %cr3,%rax
     lea ap_root(%rip),%rcx
     cmp %rcx,%rax
@@ -1591,11 +1751,19 @@ preempt_fx_kernel: .skip 512
 ap_root: .skip 20480
 ap_old_page: .skip 4096
 ap_new_page: .skip 4096
-ap_stacks: .skip 24576
+ap_stacks: .skip 98304
+.balign 4096
+ap_idts: .skip 12288
+.balign 64
+ap_gdts: .skip 192
+.balign 128
+ap_tsses: .skip 384
 .balign 8
 ap_ready: .skip 8
 ap_ack: .skip 8
 ap_counter: .skip 8
+ap_guard_normal: .skip 8
+ap_guard_ist: .skip 8
 ap_count: .skip 8
 ap_ids: .skip 4
 .endif
