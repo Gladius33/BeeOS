@@ -1,0 +1,9 @@
+# G02: bootstrap page protection
+
+Scope: one BSP, 4-level x86-64 paging, QEMU laboratory only. NX is required; CR0.WP is enabled before paging. The first 2 MiB has a single 4 KiB PT, populated only for the loaded image from 1 MiB through aligned BSS end. Header and constants R/NX, text RX, data and BSS RW/NX, no page zero, no large pages. GDT descriptors have accessed bits set before protection. The linker bounds the image to 2 MiB. Rust checks the actual active CR3 and four table levels (ignoring hardware-maintained accessed/dirty bits only), plus CR0.WP and EFER.NXE. The test-only debug exit is not a production interface.
+
+Four separately linked fault-probe images check supervisor text write, instruction fetch from NX data, null read and supervisor rodata write. Each probe must be armed, vector 14 must report the precise expected error code, CR2 and saved RIP, and the guest must exit with a unique status. Any unexpected fault fails. If a forbidden operation returns, the probe fails. No actual hardware results are claimed.
+
+Threat boundary: this removes the bootstrap RWX identity map, not arbitrary ring-0 control. Privileged code can still rewrite its page tables, disable WP/NX, or interfere with the IDT. No authenticated boot, IOMMU, SMP shootdown, immutable guardian or M monitor is implemented. The future monitor must own and protect second-stage tables and DMA, and protect all executable aliases. No guest-provided verdict is sufficient. G03 must preserve these permissions and validate firmware memory-map ownership before allocating frames.
+
+Architecture references: Intel SDM Vol. 3A, paging/protection and exception #PF; AMD64 APM Vol. 2, long-mode paging and page protection. https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html ; https://www.amd.com/en/search/documentation/hub.html .

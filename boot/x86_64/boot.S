@@ -1,5 +1,5 @@
 /* Original Bee OS laboratory bootstrap, adapted from v0.4.7.
- * Multiboot 1 raw image; temporary 1 GiB RWX identity map.
+ * Multiboot 1 raw image; sparse 4 KiB identity map, NX and CR0.WP.
  * Not a secure boot implementation. No untrusted code may run here.
  */
 .section .multiboot,"a",@progbits
@@ -49,10 +49,12 @@ entry32:
     cpuid
     bt $29,%edx
     jnc halt32
-    /* Explicitly clear all early page tables. */
+    bt $20,%edx
+    jnc halt32                 /* NX is mandatory; no insecure fallback. */
+    /* Explicitly clear all four early page tables. */
     mov $pml4,%edi
     xor %eax,%eax
-    mov $(3*4096/4),%ecx
+    mov $(4*4096/4),%ecx
     rep stosl
     mov $pdpt,%eax
     or $3,%eax
@@ -60,14 +62,35 @@ entry32:
     mov $pd,%eax
     or $3,%eax
     mov %eax,pdpt
-    xor %ecx,%ecx
-1:  mov %ecx,%eax
-    shl $21,%eax
-    or $0x83,%eax
-    mov %eax,pd(,%ecx,8)
-    inc %ecx
-    cmp $512,%ecx
-    jb 1b
+    mov $pt,%eax
+    or $3,%eax
+    mov %eax,pd
+    /* Only map image pages in the first 2 MiB, no broad physical alias.
+     * Multiboot header and rodata: R/NX; text: RX; data/BSS: RW/NX.
+     * Page-table pages themselves are RW/NX; this is not ring-0 isolation.
+     */
+    mov $0x100000,%ebx
+1:  cmp $__bss_end,%ebx
+    jae 4f
+    mov %ebx,%ecx
+    shr $12,%ecx
+    mov %ebx,%eax
+    or $1,%eax
+    mov $0x80000000,%edx
+    cmp $__text_start,%ebx
+    jb 5f
+    cmp $__text_end,%ebx
+    jae 6f
+    xor %edx,%edx
+    jmp 5f
+6:  cmp $__data_start,%ebx
+    jb 5f
+    or $2,%eax
+5:  mov %eax,pt(,%ecx,8)
+    mov %edx,pt+4(,%ecx,8)
+    add $4096,%ebx
+    jmp 1b
+4:
     mov %cr4,%eax
     or $0x20,%eax
     mov %eax,%cr4
@@ -75,10 +98,10 @@ entry32:
     mov %eax,%cr3
     mov $0xc0000080,%ecx
     rdmsr
-    or $0x100,%eax
+    or $0x900,%eax            /* EFER.LME | EFER.NXE */
     wrmsr
     mov %cr0,%eax
-    or $0x80000000,%eax
+    or $0x80010000,%eax       /* CR0.PG | CR0.WP */
     mov %eax,%cr0
     ljmp $0x08,$entry64
 halt32:
@@ -110,8 +133,79 @@ entry64:
     add $16,%rdi
     dec %ecx
     jnz 2b
+    /* Override vector 14 with a dedicated page-fault gate. */
+    lea page_fault(%rip),%rax
+    lea idt+224(%rip),%rdi
+    movw %ax,(%rdi)
+    mov %rax,%r8
+    shr $16,%r8
+    movw %r8w,6(%rdi)
+    shr $16,%r8
+    movl %r8d,8(%rdi)
     lidt idt_ptr(%rip)
     call rust_entry
+    jmp fault
+
+/* Separate test images; arm only immediately before the deliberate access. */
+.global bee_fault_probe
+bee_fault_probe:
+.if BEE_FAULT_TEST == 1
+    lea _start(%rip),%rax
+    movb $1,probe_armed(%rip)
+probe_instruction:
+    movb $0xfa,(%rax)
+.elseif BEE_FAULT_TEST == 2
+    lea nx_probe(%rip),%rax
+    movb $1,probe_armed(%rip)
+    call *%rax
+.elseif BEE_FAULT_TEST == 3
+    xor %eax,%eax
+    movb $1,probe_armed(%rip)
+probe_instruction:
+    mov (%rax),%al
+.elseif BEE_FAULT_TEST == 4
+    lea ro_probe(%rip),%rax
+    movb $1,probe_armed(%rip)
+probe_instruction:
+    movb $0x42,(%rax)
+.else
+    ret
+.endif
+    jmp fault               /* Returning from a forbidden access is failure. */
+
+page_fault:
+.if BEE_FAULT_TEST == 0
+    jmp fault
+.else
+    cmpb $1,probe_armed(%rip)
+    jne fault
+    mov %cr2,%rax
+.if BEE_FAULT_TEST == 1
+    lea _start(%rip),%rcx
+    cmpq $3,(%rsp)          /* P=1 W=1 U=0, supervisor write */
+.elseif BEE_FAULT_TEST == 2
+    lea nx_probe(%rip),%rcx
+    cmpq $0x11,(%rsp)       /* P=1 I/D=1, instruction fetch */
+.elseif BEE_FAULT_TEST == 3
+    xor %ecx,%ecx
+    cmpq $0,(%rsp)          /* P=0, supervisor read */
+.elseif BEE_FAULT_TEST == 4
+    lea ro_probe(%rip),%rcx
+    cmpq $3,(%rsp)
+.endif
+    jne fault
+    cmp %rcx,%rax
+    jne fault
+.if BEE_FAULT_TEST != 2
+    lea probe_instruction(%rip),%rcx
+.endif
+    cmp %rcx,8(%rsp)        /* Saved RIP must match the precise probe. */
+    jne fault
+    mov $0xf4,%dx
+    mov $(0x20+BEE_FAULT_TEST),%eax
+    outl %eax,%dx
+    jmp fault
+.endif
 fault:
     cli
     mov $0xf4,%dx
@@ -122,7 +216,8 @@ fault:
 .section .rodata,"a",@progbits
 .align 8
 gdt:
-    .quad 0,0x00af9a000000ffff,0x00cf92000000ffff,0x00cf9a000000ffff
+    /* Set accessed bits before the GDT becomes read-only. */
+    .quad 0,0x00af9b000000ffff,0x00cf93000000ffff,0x00cf9b000000ffff
 gdt_end:
 gdt_ptr:
     .word gdt_end-gdt-1
@@ -130,11 +225,17 @@ gdt_ptr:
 idt_ptr:
     .word 4095
     .quad idt
+ro_probe: .byte 0x42
+.section .data,"aw",@progbits
+nx_probe: .byte 0xc3         /* RET if NX is incorrectly absent. */
+probe_armed: .byte 0
 .section .bss,"aw",@nobits
 .align 4096
+ .global pml4,pdpt,pd,pt
 pml4: .skip 4096
 pdpt: .skip 4096
 pd: .skip 4096
+pt: .skip 4096
 idt: .skip 4096
 .align 16
 stack: .skip 32768
