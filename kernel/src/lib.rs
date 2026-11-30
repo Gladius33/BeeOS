@@ -17,6 +17,8 @@ mod smp_frames;
 mod revocation;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_scheduler;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod triphylax_model;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -467,6 +469,8 @@ mod boot {
             line(b"BEE:FAIL"); finish(false);
         }
         line(b"BEE:CAPS:PASS");
+        if !triphylax_model::witness() { line(b"BEE:FAIL"); finish(false); }
+        line(b"BEE:TRIPHYLAX:MODEL:PASS");
         if !protections_ok() { line(b"BEE:FAIL"); finish(false); }
         line(b"BEE:WX:PASS");
         let len = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(boot_mmap_len)) } as usize;
