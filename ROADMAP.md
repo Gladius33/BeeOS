@@ -9,15 +9,25 @@ Security is P0. Build an original 64-bit OS from scratch, not a Linux derivative
 | G03 | Physical allocator, memory-map validation, protected objects | Merged; PR #3 host-tests and six QEMU cases passed |
 | G04 | Real IRQ, cooperative actor scheduling and bounded IPC | Merged; post-merge CI 46419156288 passed |
 | G04B | Ring-3 contexts, TSS/IST, guarded stacks, preemption, syscall ABI and service-domain boundaries | Required P0; G04B.1, G04B.2a, G04B.3a and legacy x87/SSE/scoped capability witnesses merged; bounded Rust lifecycle and generation-scoped read ABI merged; post-merge CI 46456998422 passed; general dynamic frame-backed loading and ABI open |
-| G04C | SMP/AP startup, per-CPU state, synchronization and acknowledged TLB shootdown | Required P0; G04C.1 QEMU AP/IPI shootdown and G04C.2 ACPI MADT topology merged; G04C.3 AP-local GDT/TSS/IDT and guarded IST merged; G04C.4 bounded concurrent work/IPC merged; G04C.5 atomic data-frame ownership and CPU-local scratch leaves merged; G04C.6 CPU-only revocation and timeout injection merged; G04C.7 cooperative SMP scheduler and migration proposed |
+| G04C | SMP/AP startup, per-CPU state, synchronization and acknowledged TLB shootdown | Required P0; G04C.1 QEMU AP/IPI shootdown and G04C.2 ACPI MADT topology merged; G04C.3 AP-local GDT/TSS/IDT and guarded IST merged; G04C.4 bounded concurrent work/IPC merged; G04C.5 atomic data-frame ownership and CPU-local scratch leaves merged; G04C.6 CPU-only revocation and timeout injection merged; G04C.7 cooperative SMP scheduler and migration merged; post-merge CI 46464322826 passed; preemptive user migration and executable revocation open |
 | G05A | Hardware monitor isolation, IOMMU/SMMU DMA and revocation enforcement | Required P0; open |
 | G05 | Original Triphylax A/B/C and independent reference monitor M; adversarial validation | Planned |
 | G06 | Drivers, storage, network and recovery | Planned |
 | G07 | ELF/Linux ABI then PE/NT/Win32 user-mode compatibility | Planned |
-| G08 | ARM64, desktop/server profiles; optional compute and AI | Planned |
+| G08 | ARM64 portability and edition-profile foundations; optional compute and AI | Planned; optional features are not mandatory release gates |
+| C01 | Consolidate the completed core roadmap: security, architecture, ABI, integration, recovery, reproducible releases and hardware qualification | Planned; all applicable P0 obligations remain mandatory |
+| C02 | First consolidated Bee Core baseline (provisional 1.0; version decided at release review) | Planned; no production claim before acceptance |
+| E01 | Bee OS Server: headless/minimal profiles, native SSH, storage, encryption, signed packages and recovery | Planned after core acceptance |
+| E02 | Bee OS Desktop: modular installer, graphics, accessibility, candidate desktop environments and native compatibility | Planned after core acceptance; requires E03 for first desktop release |
+| E03 | Bee OS Live: signed USB try/install image, nonpersistent privacy mode and optional encrypted persistence | Planned with E02; shared installer and desktop components |
+| E04 | Unified terminal with Bash and CMD-compatible interpreters; scripting compatibility matrix | Planned on native ABI foundations; not a prerequisite for core research |
 
 These are initial work packages, not delivery dates. Hardware qualification and regression evidence are required before security claims.
 
 ## Mandatory P0 follow-up
 
 [Security backlog](SECURITY_BACKLOG.json) is a persistent release gate. G04 laboratory completion does not close G04B, G04C or G05A. Before untrusted service execution or device assignment, their relevant P0 acceptance tests must pass. Do not silently drop, downgrade, or close these obligations without reproducible evidence.
+
+## Core and product release strategy
+
+[Core consolidation and edition strategy](docs/architecture/core-and-edition-strategy.md) records the long-term product requirements and conditional technology choices. Finish the current core roadmap before declaring a consolidated baseline; do not make optional AI/HPC/distributed computing or a proprietary desktop shell mandatory. Server and Desktop share the same original kernel and security architecture. The initial Desktop release must offer both a live USB try mode and an installer; Live is also a separately usable profile. Native Linux/Windows compatibility stays a core priority, not a VM requirement. No edition may bypass applicable P0 gates.

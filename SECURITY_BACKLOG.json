@@ -59,7 +59,7 @@
         "G04C.4 merged 1461c01; post-merge CI 46459484134 passed; concurrent ticket claims and ordered IPC witness",
         "G04C.5 merged 203bf9a; post-merge CI 46461729447 passed; atomic data-frame ownership and per-CPU scratch witness",
         "G04C.6 merged 3f68766; post-merge CI 46462649843 passed; static CPU data-page revocation and timeout quarantine witness",
-        "G04C.7 proposed: cooperative SMP scheduler with exclusive leases, affinity, block/wake and actual job migration; CI pending; no P0 closure"
+        "G04C.7 merged 3d1c76a; post-merge CI 46464322826 passed; cooperative SMP scheduler with exclusive leases and actual job migration; no P0 closure"
       ]
     },
     {

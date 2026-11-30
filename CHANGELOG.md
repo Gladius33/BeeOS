@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Product direction
+- Record the core completion/consolidation gates and subsequent Server, Desktop and Live editions, selectable components, native Bash/CMD compatibility, SSH and interoperable disk encryption strategy.
+- Synchronize G04C.7 status with its verified post-merge CI. Documentation only; no new functional or hardware security claim.
+
 ## Unreleased — G04C.7
 - Add a bounded Rust SMP scheduler with exclusive per-CPU dispatch leases, affinity masks, cooperative yield, blocked/wake state, stale sequence rejection and terminal exit.
 - Run 16 resumable kernel jobs over eight steps each on actual BSP/AP workers. Force every continuation to a different CPU; verify 112 migrations, 64 block/wake transitions and exact final payloads.
