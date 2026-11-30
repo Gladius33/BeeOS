@@ -1,0 +1,8 @@
+{
+  "milestone": "G01",
+  "status": "proposed",
+  "source_baseline": "v0.4.7",
+  "next": "G02 after G01 CI and merge",
+  "security_claim": "none; temporary RWX; logical capabilities only",
+  "verification": "CI pending"
+}
