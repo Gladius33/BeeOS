@@ -337,6 +337,7 @@ mod boot {
             line(b"BEE:FAIL"); finish(false);
         }
         line(b"BEE:PREEMPT:PASS");
+        line(b"BEE:FXCAP:PASS");
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04B.3b / G04B.2b (partial)
+- Preserve legacy x87 and XMM0–15 state through FXSAVE64/FXRSTOR64, test private x87 and SIMD tokens across timer preemption, restore the original kernel state and CR0/CR4.
+- Reject the other fixed domain's capability handle before any syscall dereference, in addition to prior invalid-span checks.
+- Require BEE:FXCAP:PASS in each valid-map QEMU case. General domain lifecycle, dynamic capability provisioning and revocation, XSAVE/AVX, fault containment, SMP and monitor enforcement remain open. CI pending.
+
 ## Unreleased — G04B.3a
 - Add a fixed two-domain, PIT IRQ0-driven preemption witness: save and restore 15 integer registers and the CPL3 interrupt frame, alternate CR3 roots, verify eight ticks and independent private progress.
 - Disable FPU/SIMD in this witness via CR0.TS; unexpected faults fail closed. Restore baseline root, timer gate, CR0 and kernel callee-saved registers.

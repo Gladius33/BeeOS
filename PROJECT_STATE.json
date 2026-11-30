@@ -1,9 +1,9 @@
 {
-  "milestone": "G04B.3a",
+  "milestone": "G04B.3b/G04B.2b-partial",
   "status": "proposed",
-  "source_baseline": "G04B.2a merged d555935; PR CI 46453712766 passed; post-merge CI pending at inspection",
-  "next": "G04B.2b domain lifecycle and capability ABI; G04B.3b full architecture context and exception handling; G04C SMP",
-  "security_claim": "fixed two-domain single-BSP integer-only preemption witness; no arbitrary services or privileged monitor",
+  "source_baseline": "G04B.3a merged 5013031; PR CI 46454794415 passed; G04B.2a post-merge CI 46454486775 passed",
+  "next": "G04C AP bring-up and per-CPU state; dynamic domain lifecycle/capability ABI, complete fault containment and XSAVE policy remain required",
+  "security_claim": "fixed two-domain single-BSP integer/x87/SSE preemption and root-scoped capability witnesses only",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }
