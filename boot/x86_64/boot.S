@@ -1103,6 +1103,10 @@ bee_smp_probe:
     mov $0x200000,%edi
     lea ap_trampoline(%rip),%rsi
     mov $(ap_trampoline_end-ap_trampoline),%ecx
+    test %ecx,%ecx
+    jz fault
+    cmp $4096,%ecx
+    ja fault
     rep movsb
     movq $0,scratch_pt(%rip)
     invlpg 0x200000
@@ -1356,9 +1360,6 @@ ap_gdtr:
     .word ap_gdt_end-ap_gdt-1
     .long 0x8000+ap_gdt-ap_trampoline
 ap_trampoline_end:
-.if (ap_trampoline_end-ap_trampoline) > 4096
-    .error "AP trampoline exceeds reserved page"
-.endif
 .else
     xor %eax,%eax
     ret
