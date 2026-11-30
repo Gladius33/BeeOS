@@ -29,7 +29,7 @@ pub(crate) fn decode(r:Registers)->Result<Capabilities,Error>{
     let mgaw=(((r.cap>>16)&63)+1) as u8;
     let sagaw=((r.cap>>8)&31) as u8;
     let nd=(r.cap&7) as u32;
-    if !(1..=2).contains(&major) || mgaw<32 || sagaw&0b01100==0 || nd>6 {
+    if !(1..=2).contains(&major) || mgaw<32 || sagaw&0b00110==0 || nd>6 {
         return Err(Error::Unsupported);
     }
     // A foreign active translation or interrupt-remapping configuration
@@ -58,7 +58,7 @@ mod tests{
     use super::*;
     use crate::dmar::{Inventory,Unit,Reserved};
     fn regs()->Registers{
-        Registers{version:0x10,cap:2|(0b01100<<8)|(47<<16)|(0x22<<24)|(3<<40),
+        Registers{version:0x10,cap:2|(0b00110<<8)|(47<<16)|(0x22<<24)|(3<<40),
             ecap:(0xf<<8)|11,status:0}
     }
     fn inv()->Inventory{
@@ -67,9 +67,10 @@ mod tests{
     }
     #[test]fn fields(){
         let c=decode(regs()).unwrap();
-        assert_eq!((c.major,c.minor,c.mgaw,c.sagaw,c.domains),(1,0,48,12,256));
+        assert_eq!((c.major,c.minor,c.mgaw,c.sagaw,c.domains),(1,0,48,6,256));
         assert_eq!((c.iotlb_offset,c.fault_offset,c.fault_records),(0xf0,0x220,4));
         assert!(c.coherent&&c.queued_invalidation&&c.interrupt_remapping);
+        let r=regs(); assert!(decode(Registers{cap:(r.cap&!((31<<8)|(63<<16)))|(2<<8)|(38<<16),..r}).is_ok());
     }
     #[test]fn rejects_absent_or_unsupported(){
         let r=regs();
