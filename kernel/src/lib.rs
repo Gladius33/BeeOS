@@ -104,6 +104,7 @@ mod boot {
         fn bee_fault_probe();
         fn bee_timer_probe() -> u64;
         fn bee_user_probe() -> u64;
+        fn bee_domain_probe() -> u64;
         static task_stack_a: u8;
         static task_stack_a_top: u8;
         static task_stack_b: u8;
@@ -327,6 +328,10 @@ mod boot {
             line(b"BEE:FAIL"); finish(false);
         }
         line(b"BEE:RING3:PASS");
+        if unsafe { bee_domain_probe() } != 1 || !protections_ok() {
+            line(b"BEE:FAIL"); finish(false);
+        }
+        line(b"BEE:DOMAINS:PASS");
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)

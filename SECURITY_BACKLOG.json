@@ -23,7 +23,8 @@
         "Guard pages and TSS/IST fault handling tested; document QEMU and physical hardware results separately"
       ],
       "evidence": [
-        "G04B.1 proposed: fixed CPL3 witness; CI pending; not closure evidence"
+        "G04B.1 merged f5710d4; post-merge CI 46434713564 passed; fixed CPL3 witness only",
+        "G04B.2a proposed: two CR3 roots, private data/stack, precise cross-domain faults, IST1, narrow syscall bounds witness; CI pending; not closure evidence"
       ]
     },
     {

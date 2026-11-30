@@ -22,10 +22,10 @@ def run_case(name, expected):
     markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:WX:PASS"]
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
-        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:BOOT:PASS")):
+        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
     else:
-        markers.extend(["BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS"])
+        markers.extend(["BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS"])
         if "BEE:MMAP:REJECT" in log:
             sys.exit(f"{name}: unexpected memory-map rejection")
         if expected == 33:

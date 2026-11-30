@@ -437,6 +437,285 @@ user_write:
     movb $0,user_code(%rip)
     ud2
 .balign 4096
+
+/* G04B.2a: two fixed domains, separate CR3 roots, shared RX witness.
+ * Only the trusted kernel constructs mappings. No arbitrary user loader.
+ * Each root maps its own data and stack at the same virtual addresses;
+ * physical identity aliases remain supervisor-only. IRQs stay masked.
+ */
+.global bee_domain_probe
+bee_domain_probe:
+    cli
+    push %rbx
+    lea domain_a_root(%rip),%rdi
+    lea domain_a_data(%rip),%rsi
+    call domain_setup
+    lea domain_b_root(%rip),%rdi
+    lea domain_b_data(%rip),%rsi
+    call domain_setup
+    movq $0x11,domain_a_data(%rip)
+    movq $0x33,domain_b_data(%rip)
+    lea domain_ist_top(%rip),%rax
+    mov %rax,user_tss+36(%rip)   /* IST1, existing loaded TSS */
+    lea domain_pf(%rip),%rax
+    lea idt+224(%rip),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    movb $1,idt+228(%rip)
+    lea domain_syscall(%rip),%rax
+    lea idt+2048(%rip),%rdi
+    mov $0xee,%edx
+    call user_gate
+
+    lea domain_a_root(%rip),%rdi
+    lea domain_a_data(%rip),%rsi
+    lea domain_b_data(%rip),%rdx
+    call domain_run
+    cmpq $0x12,domain_a_data(%rip)
+    jne fault
+    cmpq $0x33,domain_b_data(%rip)
+    jne fault
+    lea domain_b_root(%rip),%rdi
+    lea domain_b_data(%rip),%rsi
+    lea domain_a_data(%rip),%rdx
+    call domain_run
+    cmpq $0x12,domain_a_data(%rip)
+    jne fault
+    cmpq $0x34,domain_b_data(%rip)
+    jne fault
+
+    /* Restore base IDT, IST pointer and CR3. No user mapping in base root. */
+    lea page_fault(%rip),%rax
+    lea idt+224(%rip),%rdi
+    mov $0x8e,%edx
+    call user_gate
+    lea fault(%rip),%rax
+    lea idt+2048(%rip),%rdi
+    call user_gate
+    movq $0,user_tss+36(%rip)
+    mov $1,%eax
+    pop %rbx
+    ret
+
+/* root layout: PML4, PDPT, PD, identity PT, private-window PT.
+ * rdi=root, rsi=own data page, next physical page is own stack.
+ */
+domain_setup:
+    mov %rdi,%r8
+    mov %rsi,%r9
+    xor %eax,%eax
+    mov $(5*512),%ecx
+    rep stosq
+    lea 4096(%r8),%rax
+    or $7,%rax
+    mov %rax,(%r8)
+    lea 8192(%r8),%rax
+    or $7,%rax
+    mov %rax,4096(%r8)
+    lea 12288(%r8),%rax
+    or $7,%rax
+    mov %rax,8192(%r8)
+    lea 16384(%r8),%rax
+    or $7,%rax
+    mov %rax,8200(%r8)
+    lea pt(%rip),%rsi
+    lea 12288(%r8),%rdi
+    mov $512,%ecx
+    rep movsq
+    lea domain_code(%rip),%rax
+    shr $12,%rax
+    orq $4,12288(%r8,%rax,8)
+    /* Guard IST's physical identity stack in both domain roots. */
+    lea domain_ist_guard_lo(%rip),%rax
+    shr $12,%rax
+    movq $0,12288(%r8,%rax,8)
+    lea domain_ist_guard_hi(%rip),%rax
+    shr $12,%rax
+    movq $0,12288(%r8,%rax,8)
+    /* User RW/NX mappings. 0x201000 and 0x203000 stay absent. */
+    mov %r9,%rax
+    or $7,%rax
+    bts $63,%rax
+    mov %rax,16384(%r8)
+    add $4096,%rax
+    mov %rax,16400(%r8)
+    ret
+
+domain_run:
+    mov %rsp,domain_resume_rsp(%rip)
+    mov %rdi,domain_current_root(%rip)
+    mov %rsi,domain_own(%rip)
+    mov %rdx,domain_peer(%rip)
+    mov %rdx,%rbx
+    mov (%rsi),%r10
+    movq $0,domain_phase(%rip)
+    mov %rdi,%cr3
+    pushq $0x23
+    pushq $0x203000
+    pushq $2
+    pushq $0x1b
+    lea domain_code(%rip),%rax
+    push %rax
+    iretq
+
+/* Check actual active root and exact hardware IST fault frame. */
+domain_pf:
+    mov %cr3,%rax
+    cmp domain_current_root(%rip),%rax
+    jne fault
+    lea domain_ist_stack(%rip),%rax
+    cmp %rax,%rsp
+    jb fault
+    lea domain_ist_top-48(%rip),%rax
+    cmp %rax,%rsp
+    ja fault
+    cmpq $0x1b,16(%rsp)
+    jne fault
+    cmpq $0x23,40(%rsp)
+    jne fault
+    mov %cr2,%rax
+    mov domain_phase(%rip),%rcx
+    cmp $0,%rcx
+    je domain_pf_read
+    cmp $1,%rcx
+    je domain_pf_write
+    cmp $2,%rcx
+    je domain_pf_exec
+    cmp $3,%rcx
+    je domain_pf_guard
+    jmp fault
+domain_pf_read:
+    cmpq $5,(%rsp)
+    jne fault
+    cmp domain_peer(%rip),%rax
+    jne fault
+    lea domain_read_peer(%rip),%rcx
+    cmp %rcx,8(%rsp)
+    jne fault
+    lea domain_write_peer(%rip),%rcx
+    jmp domain_pf_resume
+domain_pf_write:
+    cmpq $7,(%rsp)
+    jne fault
+    cmp domain_peer(%rip),%rax
+    jne fault
+    lea domain_write_peer(%rip),%rcx
+    cmp %rcx,8(%rsp)
+    jne fault
+    lea domain_exec_peer(%rip),%rcx
+    jmp domain_pf_resume
+domain_pf_exec:
+    cmpq $0x15,(%rsp)
+    jne fault
+    cmp domain_peer(%rip),%rax
+    jne fault
+    cmp %rax,8(%rsp)
+    jne fault
+    lea domain_guard(%rip),%rcx
+    jmp domain_pf_resume
+domain_pf_guard:
+    cmpq $4,(%rsp)
+    jne fault
+    cmp $0x201000,%rax
+    jne fault
+    lea domain_guard(%rip),%rcx
+    cmp %rcx,8(%rsp)
+    jne fault
+    lea domain_invalid_call(%rip),%rcx
+domain_pf_resume:
+    incq domain_phase(%rip)
+    mov %rcx,8(%rsp)
+    add $8,%rsp
+    iretq
+
+/* Narrow read-only lab syscall. Validate the entire nonempty data span
+ * before dereferencing; no general ABI or capability dispatch yet.
+ */
+domain_syscall:
+    mov %cr3,%rax
+    cmp domain_current_root(%rip),%rax
+    jne fault
+    cmpq $0x1b,8(%rsp)
+    jne fault
+    cmpq $0x23,32(%rsp)
+    jne fault
+    cmpq $0x203000,24(%rsp)
+    jne fault
+    cmp $0x200000,%rdi
+    jb domain_bad_span
+    cmp $0x201000,%rdi
+    jae domain_bad_span
+    test %rsi,%rsi
+    jz domain_bad_span
+    cmp $4096,%rsi
+    ja domain_bad_span
+    lea (%rdi,%rsi),%rax
+    cmp $0x201000,%rax
+    ja domain_bad_span
+    cmpq $5,domain_phase(%rip)
+    jne fault
+    lea domain_valid_return(%rip),%rax
+    cmp %rax,(%rsp)
+    jne fault
+    cmp $0x200000,%rdi
+    jne fault
+    cmp $8,%rsi
+    jne fault
+    mov (%rdi),%rax
+    mov domain_own(%rip),%rcx
+    cmp (%rcx),%rax
+    jne fault
+    lea pml4(%rip),%rax
+    mov %rax,%cr3
+    mov $0x10,%ax
+    mov %ax,%ss
+    mov %ax,%ds
+    mov %ax,%es
+    mov domain_resume_rsp(%rip),%rsp
+    ret
+domain_bad_span:
+    cmpq $4,domain_phase(%rip)
+    jne fault
+    lea domain_invalid_return(%rip),%rax
+    cmp %rax,(%rsp)
+    jne fault
+    incq domain_phase(%rip)
+    mov $-1,%rax
+    iretq
+
+.balign 4096
+domain_code:
+    push %r10
+    pop %rax
+    cmp %r10,%rax
+    jne domain_user_fail
+    mov $0x200000,%edi
+    cmp (%rdi),%r10
+    jne domain_user_fail
+    incq (%rdi)
+domain_read_peer:
+    mov (%rbx),%rax
+domain_write_peer:
+    movb $0,(%rbx)
+domain_exec_peer:
+    jmp *%rbx
+domain_guard:
+    mov 0x201000,%rax
+domain_invalid_call:
+    mov $0x200fff,%edi
+    mov $8,%esi
+    int $0x80
+domain_invalid_return:
+    cmp $-1,%rax
+    jne domain_user_fail
+    mov $0x200000,%edi
+    mov $8,%esi
+    int $0x80
+domain_valid_return:
+domain_user_fail:
+    ud2
+.balign 4096
+
 /* Separate test images; arm only immediately before the deliberate access. */
 .global bee_fault_probe
 bee_fault_probe:
@@ -561,4 +840,23 @@ user_tss: .skip 104
 .align 8
 user_saved_rsp: .skip 8
 user_phase: .skip 8
+
+/* Dedicated static lab pages; no general physical allocator integration. */
+.balign 4096
+domain_a_root: .skip 20480
+domain_b_root: .skip 20480
+domain_a_data: .skip 4096
+domain_a_stack: .skip 4096
+domain_b_data: .skip 4096
+domain_b_stack: .skip 4096
+domain_ist_guard_lo: .skip 4096
+domain_ist_stack: .skip 16384
+domain_ist_top:
+domain_ist_guard_hi: .skip 4096
+.balign 8
+domain_resume_rsp: .skip 8
+domain_current_root: .skip 8
+domain_own: .skip 8
+domain_peer: .skip 8
+domain_phase: .skip 8
 .section .note.GNU-stack,"",@progbits

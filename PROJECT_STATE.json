@@ -1,9 +1,9 @@
 {
-  "milestone": "G04B.1",
+  "milestone": "G04B.2a",
   "status": "proposed",
-  "source_baseline": "G04 merged 3749fc2; post-merge CI 46419156288 passed",
-  "next": "G04B.2 separate address spaces, guarded stacks, IST and validated syscall ABI; preemption remains open",
-  "security_claim": "fixed ring-3 witnesses only; no general untrusted execution or independent service domains",
+  "source_baseline": "G04B.1 merged f5710d4; post-merge CI 46434713564 passed",
+  "next": "G04B.2b general domain lifecycle, page-table ownership, capability-scoped syscall ABI and broader guard/exception tests; G04B.3 preemption",
+  "security_claim": "fixed two-domain single-CPU witnesses only; no arbitrary untrusted services or independent privileged monitor",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }
