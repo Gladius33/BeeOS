@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04B.3a
+- Add a fixed two-domain, PIT IRQ0-driven preemption witness: save and restore 15 integer registers and the CPL3 interrupt frame, alternate CR3 roots, verify eight ticks and independent private progress.
+- Disable FPU/SIMD in this witness via CR0.TS; unexpected faults fail closed. Restore baseline root, timer gate, CR0 and kernel callee-saved registers.
+- Require BEE:PREEMPT:PASS in all valid-map QEMU cases. General domain lifecycle, syscall/capability ABI, full architectural state, kernel preemption and SMP remain open; CI pending.
+
 ## Unreleased — G04B.2a
 - Add two separate CR3 roots with private RW/NX data and stacks at identical virtual addresses, shared RX probe code and absent user guard pages.
 - Require precise cross-domain read/write/execute and guard faults on IST1, and reject a boundary-crossing syscall read before dereference.

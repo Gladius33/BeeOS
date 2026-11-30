@@ -8,7 +8,7 @@ Security is P0. Build an original 64-bit OS from scratch, not a Linux derivative
 | G02 | Fix boot regressions, prove NX/W^X and supervisor write protection, negative fault tests | Merged; PR #2 and post-merge CI passed |
 | G03 | Physical allocator, memory-map validation, protected objects | Merged; PR #3 host-tests and six QEMU cases passed |
 | G04 | Real IRQ, cooperative actor scheduling and bounded IPC | Merged; post-merge CI 46419156288 passed |
-| G04B | Ring-3 contexts, TSS/IST, guarded stacks, preemption, syscall ABI and service-domain boundaries | Required P0; G04B.1 merged and post-merge CI passed; G04B.2a fixed-domain witness proposed |
+| G04B | Ring-3 contexts, TSS/IST, guarded stacks, preemption, syscall ABI and service-domain boundaries | Required P0; G04B.1 and G04B.2a merged; G04B.3a timer-preemptive integer contexts proposed; G04B.2b general domain lifecycle and ABI open |
 | G04C | SMP/AP startup, per-CPU state, synchronization and acknowledged TLB shootdown | Required P0; open |
 | G05A | Hardware monitor isolation, IOMMU/SMMU DMA and revocation enforcement | Required P0; open |
 | G05 | Original Triphylax A/B/C and independent reference monitor M; adversarial validation | Planned |

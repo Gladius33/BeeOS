@@ -1,9 +1,9 @@
 {
-  "milestone": "G04B.2a",
+  "milestone": "G04B.3a",
   "status": "proposed",
-  "source_baseline": "G04B.1 merged f5710d4; post-merge CI 46434713564 passed",
-  "next": "G04B.2b general domain lifecycle, page-table ownership, capability-scoped syscall ABI and broader guard/exception tests; G04B.3 preemption",
-  "security_claim": "fixed two-domain single-CPU witnesses only; no arbitrary untrusted services or independent privileged monitor",
+  "source_baseline": "G04B.2a merged d555935; PR CI 46453712766 passed; post-merge CI pending at inspection",
+  "next": "G04B.2b domain lifecycle and capability ABI; G04B.3b full architecture context and exception handling; G04C SMP",
+  "security_claim": "fixed two-domain single-BSP integer-only preemption witness; no arbitrary services or privileged monitor",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }
