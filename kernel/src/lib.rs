@@ -1,5 +1,5 @@
 #![cfg_attr(target_os = "none", no_std)]
-//! Stage zero: logical capabilities, not hardware isolation.
+//! Early x86-64 laboratory: logical capabilities and initial page protection, not domain isolation.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -84,6 +84,63 @@ mod boot {
         unsafe { asm!("out dx, eax", in("dx") 0xf4u16, in("eax") value, options(nomem, nostack)); }
         loop { unsafe { asm!("cli; hlt", options(nomem, nostack)); } }
     }
+    extern "C" {
+        static pml4: u8;
+        static pdpt: u8;
+        static pd: u8;
+        static pt: u8;
+        static __text_start: u8;
+        static __text_end: u8;
+        static __data_start: u8;
+        static __bss_end: u8;
+        fn bee_fault_probe();
+    }
+
+    // Read the actual bootstrap tables. Mask only CPU-maintained A/D bits.
+    fn protections_ok() -> bool {
+        let cr0: u64;
+        let cr3: u64;
+        let efer_low: u32;
+        unsafe {
+            asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+            asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+            asm!("rdmsr", in("ecx") 0xc0000080u32, out("eax") efer_low,
+                 out("edx") _, options(nomem, nostack));
+        }
+        if cr0 & (1 << 16) == 0 || efer_low & (1 << 11) == 0 { return false; }
+        let pml4_addr = core::ptr::addr_of!(pml4) as usize;
+        let pdpt_addr = core::ptr::addr_of!(pdpt) as usize;
+        let pd_addr = core::ptr::addr_of!(pd) as usize;
+        let pt_addr = core::ptr::addr_of!(pt) as usize;
+        if cr3 != pml4_addr as u64 { return false; }
+        let text_start = core::ptr::addr_of!(__text_start) as usize;
+        let text_end = core::ptr::addr_of!(__text_end) as usize;
+        let data_start = core::ptr::addr_of!(__data_start) as usize;
+        let bss_end = core::ptr::addr_of!(__bss_end) as usize;
+        if !(0x100000 < text_start && text_start < text_end &&
+             text_end <= data_start && data_start < bss_end && bss_end <= 0x200000) ||
+            [text_start, text_end, data_start, bss_end].iter().any(|x| x & 4095 != 0) {
+            return false;
+        }
+        for (table, next) in [(pml4_addr,pdpt_addr),(pdpt_addr,pd_addr),(pd_addr,pt_addr)] {
+            for i in 0..512 {
+                // SAFETY: these are mapped, aligned bootstrap table pages.
+                let actual = unsafe { core::ptr::read_volatile((table as *const u64).add(i)) };
+                let expected = if i == 0 { next as u64 | 3 } else { 0 };
+                if actual & !0x60 != expected { return false; }
+            }
+        }
+        for i in 0..512 {
+            let addr = i * 4096;
+            let expected = if !(0x100000..bss_end).contains(&addr) { 0 }
+                else if (text_start..text_end).contains(&addr) { addr as u64 | 1 }
+                else if addr >= data_start { addr as u64 | 3 | (1u64 << 63) }
+                else { addr as u64 | 1 | (1u64 << 63) };
+            let actual = unsafe { core::ptr::read_volatile((pt_addr as *const u64).add(i)) };
+            if actual & !0x60 != expected { return false; }
+        }
+        true
+    }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
         line(b"BEE:RUST64");
@@ -95,6 +152,9 @@ mod boot {
             line(b"BEE:FAIL"); finish(false);
         }
         line(b"BEE:CAPS:PASS");
+        if !protections_ok() { line(b"BEE:FAIL"); finish(false); }
+        line(b"BEE:WX:PASS");
+        unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");
         finish(true)
     }

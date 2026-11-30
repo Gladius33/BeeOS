@@ -1,8 +1,8 @@
 {
-  "milestone": "G01",
+  "milestone": "G02",
   "status": "proposed",
-  "source_baseline": "v0.4.7",
-  "next": "G02 after G01 CI and merge",
-  "security_claim": "none; temporary RWX; logical capabilities only",
-  "verification": "CI pending"
+  "source_baseline": "G01 merged daf7f724; host-tests and boot-qemu succeeded on PR #1",
+  "next": "G03 after G02 CI and merge",
+  "security_claim": "initial supervisor RX/R/NX/RW/NX sparse mapping, not domain isolation; QEMU evidence pending",
+  "verification": "G02 CI pending; five guest images"
 }

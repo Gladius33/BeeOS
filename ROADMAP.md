@@ -4,8 +4,8 @@ Security is P0. Build an original 64-bit OS from scratch, not a Linux derivative
 
 | Milestone | Scope | Status |
 |---|---|---|
-| G01 | Import/adapt v0.4.7 bootstrap, host capability tests, mandatory Rust/QEMU CI | Proposed; CI evidence pending |
-| G02 | Fix boot regressions, prove NX/W^X and supervisor write protection, negative fault tests | Planned |
+| G01 | Import/adapt v0.4.7 bootstrap, host capability tests, mandatory Rust/QEMU CI | Merged; PR #1 host-tests and boot-qemu passed |
+| G02 | Fix boot regressions, prove NX/W^X and supervisor write protection, negative fault tests | Proposed; CI pending |
 | G03 | Physical allocator, memory-map validation, protected objects | Planned |
 | G04 | Exceptions, interrupts, scheduling, IPC and domain isolation | Planned |
 | G05 | Original Triphylax A/B/C and independent reference monitor M; adversarial validation | Planned |

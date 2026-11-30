@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G02
+- Require NX and enable CR0.WP before paging; map only the image with 4 KiB supervisor pages.
+- Validate actual CR3/CR0/EFER and all four table levels from Rust.
+- Add four independent negative QEMU boots checking exact page-fault error, CR2 and saved RIP for code writes, data execution, null reads and rodata writes.
+- No claim of isolation from arbitrary ring-0 code; page tables are still writable by the bootstrap.
+
 ## Unreleased — G01
 - Adapt original v0.4.7 Multiboot bootstrap to Bee OS repository layout.
 - Add freestanding Rust entry, logical capability tests, permanent retirement on generation exhaustion.

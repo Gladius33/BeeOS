@@ -1,22 +1,37 @@
-"""Require actual guest Rust markers and QEMU debug-exit success."""
+"""Require real guest protection checks and precise page fault witnesses."""
 import subprocess
 import sys
 
-cmd = ["qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64",
-       "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
-       "-serial", "stdio", "-no-reboot", "-no-shutdown", "-nic", "none",
-       "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel", "build/bee.bin"]
-try:
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       timeout=30, check=False)
-except subprocess.TimeoutExpired as exc:
-    print((exc.stdout or b"").decode(errors="replace"))
-    sys.exit("guest timed out")
-log = r.stdout.decode(errors="replace")
-print(log)
-markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:BOOT:PASS"]
-if r.returncode != 33 or any(m not in log.splitlines() for m in markers) or any(m in log for m in ("BEE:FAIL", "BEE:PANIC")):
-    sys.exit(f"boot failed, exit={r.returncode}")
-if [log.index(m) for m in markers] != sorted(log.index(m) for m in markers):
-    sys.exit("out-of-order boot markers")
-print("Guest Rust boot: PASS")
+CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
+         ("bee-null", 71), ("bee-rodata", 73)]
+
+def run_case(name, expected):
+    cmd = ["qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64,+nx",
+           "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
+           "-serial", "stdio", "-no-reboot", "-no-shutdown", "-nic", "none",
+           "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel",
+           f"build/{name}.bin"]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=30, check=False)
+    except subprocess.TimeoutExpired as exc:
+        print((exc.stdout or b"").decode(errors="replace"))
+        sys.exit(f"{name}: guest timed out")
+    log = r.stdout.decode(errors="replace")
+    print(f"=== {name} ===\n{log}")
+    markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:WX:PASS"]
+    if expected == 33:
+        markers.append("BEE:BOOT:PASS")
+    elif "BEE:BOOT:PASS" in log:
+        sys.exit(f"{name}: forbidden access unexpectedly returned")
+    if (r.returncode != expected or any(log.splitlines().count(m) != 1 for m in markers)
+            or any(m in log for m in ("BEE:FAIL", "BEE:PANIC"))):
+        sys.exit(f"{name}: failed, exit={r.returncode}, expected={expected}")
+    if [log.index(m) for m in markers] != sorted(log.index(m) for m in markers):
+        sys.exit(f"{name}: out-of-order boot markers")
+    print(f"{name}: PASS (exit {r.returncode})")
+
+if __name__ == "__main__":
+    for case in CASES:
+        run_case(*case)
+    print("Guest W^X and page-fault probes: PASS")
