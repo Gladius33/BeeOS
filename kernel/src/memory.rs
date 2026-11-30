@@ -40,6 +40,20 @@ impl<'a> MemoryMap<'a> {
         while pos < bytes.len() { pos = entry(bytes, pos)?.1; }
         Ok(Self(bytes))
     }
+    // MMIO must not overlap any firmware-advertised usable RAM, even if a
+    // conflicting reserved descriptor exists. Reject ambiguity rather than
+    // applying the allocator's reserved-overrides-usable rule.
+    pub(crate) fn excludes_usable(&self, addr:u64, len:u64)->bool {
+        let Some(end)=addr.checked_add(len) else {return false;};
+        if len==0 {return false;}
+        let mut pos=0;
+        while pos<self.0.len() {
+            let Ok((r,next))=entry(self.0,pos) else {return false;};
+            pos=next;
+            if r.kind==1 && r.start<r.end && r.start<end && addr<r.end {return false;}
+        }
+        true
+    }
     // Require one usable descriptor to cover the full page. All non-usable
     // descriptors (including unknown types) take precedence, regardless of order.
     pub(crate) fn usable(&self, addr: u64) -> bool {
