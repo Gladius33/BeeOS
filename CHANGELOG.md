@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Subject-oriented research direction
+- Record the Task × Subject model, optional Bee Subject Language (BSL), bounded policy IR, Triphylax trust boundaries, comparative evaluation and adoption criteria in a G05B research proposal.
+- Link the research to core consolidation and Server/Desktop/Live profiles without changing current implementation priorities or mandatory P0 gates. Documentation only; no implementation or security evidence claimed.
+
 ## Unreleased — Product direction
 - Record the core completion/consolidation gates and subsequent Server, Desktop and Live editions, selectable components, native Bash/CMD compatibility, SSH and interoperable disk encryption strategy.
 - Synchronize G04C.7 status with its verified post-merge CI. Documentation only; no new functional or hardware security claim.

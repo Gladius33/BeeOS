@@ -12,6 +12,7 @@ Security is P0. Build an original 64-bit OS from scratch, not a Linux derivative
 | G04C | SMP/AP startup, per-CPU state, synchronization and acknowledged TLB shootdown | Required P0; G04C.1 QEMU AP/IPI shootdown and G04C.2 ACPI MADT topology merged; G04C.3 AP-local GDT/TSS/IDT and guarded IST merged; G04C.4 bounded concurrent work/IPC merged; G04C.5 atomic data-frame ownership and CPU-local scratch leaves merged; G04C.6 CPU-only revocation and timeout injection merged; G04C.7 cooperative SMP scheduler and migration merged; post-merge CI 46464322826 passed; preemptive user migration and executable revocation open |
 | G05A | Hardware monitor isolation, IOMMU/SMMU DMA and revocation enforcement | Required P0; open |
 | G05 | Original Triphylax A/B/C and independent reference monitor M; adversarial validation | Planned |
+| G05B | Subject-oriented programming research: typed task/subject model, bounded policy IR, differential and adversarial evaluation | Optional research; after G05A/G05 foundations; adoption decision at C01, never a substitute for P0 |
 | G06 | Drivers, storage, network and recovery | Planned |
 | G07 | ELF/Linux ABI then PE/NT/Win32 user-mode compatibility | Planned |
 | G08 | ARM64 portability and edition-profile foundations; optional compute and AI | Planned; optional features are not mandatory release gates |
@@ -31,3 +32,7 @@ These are initial work packages, not delivery dates. Hardware qualification and 
 ## Core and product release strategy
 
 [Core consolidation and edition strategy](docs/architecture/core-and-edition-strategy.md) records the long-term product requirements and conditional technology choices. Finish the current core roadmap before declaring a consolidated baseline; do not make optional AI/HPC/distributed computing or a proprietary desktop shell mandatory. Server and Desktop share the same original kernel and security architecture. The initial Desktop release must offer both a live USB try mode and an installer; Live is also a separately usable profile. Native Linux/Windows compatibility stays a core priority, not a VM requirement. No edition may bypass applicable P0 gates.
+
+## Subject-oriented programming research
+
+[Subject-oriented architecture and G05B research plan](docs/architecture/subject-oriented-programming.md) defines a candidate declarative model for subject-specific behavior, evidence, service orchestration and security policy. It is not a new kernel language or authority. Keep G04 and mandatory G05A/G05 work unchanged. Any implementation is gated by independent monitor enforcement, bounded semantics and measured benefit over existing approaches; C01 records adopt, revise or reject. Optional research must not delay the core or weaken any security gate.
