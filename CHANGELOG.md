@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G05A.3a (partial)
+- Construct page-aligned pinned legacy VT-d root and context tables: bus 0 present, all contexts and other roots absent. Verify exact bytes; flush caches before publishing the root pointer.
+- Program RTADDR and SRTP in the fixed Q35 laboratory, verify readback and bounded RTPS acknowledgement without setting TE. Reject active or stale status, pin pages on failure, remove the temporary UC MMIO mapping.
+- Add five host tests and require BEE:VTD:ROOT:PASS in the existing IOMMU boot. No device assignment, translation enable, requester coverage, DMA fault or hardware isolation claim. CI pending.
+- G05A.2 merged in PR #21; CI 46534975817 passed (65 host tests, ten QEMU boots).
+
 ## Unreleased — G05A.2 (partial)
 - Decode actual VT-d VER, CAP, ECAP and GSTS in a fixed single-unit Q35 laboratory profile through a temporary supervisor R/NX UC mapping. Reject unexpected profiles, overlap with usable RAM, invalid register geometry and active translation/interrupt/queue configurations; remove the mapping before proceeding.
 - Five capability tests, one memory-map overlap test and mandatory BEE:VTD:CAPS:PASS in the existing Intel IOMMU boot. Preserve all ten boot cases. No register writes, bus-master control, DMA translation or hardware protection claim. CI pending.
