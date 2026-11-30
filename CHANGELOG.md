@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04C.4
+- Run concurrent Rust kernel work on all discovered CPU slots (including BSP) behind an atomic arrival barrier; each CPU claims 64 shared tickets exactly once and exchanges 64 ordered messages with its ring neighbor using non-overwriting SPSC mailboxes.
+- Verify exact per-CPU quotas, ticket ownership, empty mailboxes and complete arrival/completion bitmaps before accepting SMP work; fail closed on bounded wait failures.
+- Add three host tests, including actual two/four-thread workloads, and require BEE:SMP:WORK_IPC:PASS on both SMP boots. Existing eight boot cases retained. No general scheduler, dynamic frame allocator or cross-CPU revocation/reuse claim.
+
 ## Unreleased — G04C.3
 - Give each secondary CPU its own GDT, TSS, IDT, normal stack and IST1 stack with non-present guard leaves; check loaded GDTR/IDTR/TR and busy TSS descriptor.
 - Require real lower-guard faults on both stacks, precise IST fault frames, and shootdown IPI delivery on the same AP's IST stack before acknowledgement.

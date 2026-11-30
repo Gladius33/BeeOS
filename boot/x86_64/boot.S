@@ -1113,6 +1113,8 @@ bee_smp_probe:
     movq $0,ap_counter(%rip)
     movq $0,ap_guard_normal(%rip)
     movq $0,ap_guard_ist(%rip)
+    movq $0,ap_work_go(%rip)
+    movq $0,ap_work_done(%rip)
     movq $0x1234,ap_old_page(%rip)
     movq $0x5678,ap_new_page(%rip)
 
@@ -1242,6 +1244,21 @@ ap_launched:
     jne fault
     cmp %r14,ap_guard_ist(%rip)
     jne fault
+    /* All APs have reached their private stacks; release concurrent
+     * trusted kernel work, then the BSP joins as logical CPU zero. */
+    lock orq $1,ap_work_go(%rip)
+    xor %edi,%edi
+    call bee_smp_worker
+    cmp $1,%rax
+    jne fault
+    mov $100000000,%ecx
+ap_wait_work:
+    cmp %r14,ap_work_done(%rip)
+    je ap_work_complete
+    pause
+    loop ap_wait_work
+    jmp fault
+ap_work_complete:
     /* Every AP primed its TLB with the old R/NX translation. Publish a
      * new leaf and send each AP an IPI. Do not reuse the old frame.
      */
@@ -1461,6 +1478,18 @@ ap_guard_ist_resume:
 1:  lock incq ap_counter(%rip)
     loop 1b
     lock btsq %r12,ap_ready(%rip)
+    jc fault
+    mov $100000000,%ecx
+1:  cmpq $1,ap_work_go(%rip)
+    je 2f
+    pause
+    loop 1b
+    jmp fault
+2:  mov %r12,%rdi
+    call bee_smp_worker
+    cmp $1,%rax
+    jne fault
+    lock btsq %r12,ap_work_done(%rip)
     jc fault
     /* IRQ handler invalidates and observes the replacement translation. */
     sti
@@ -1766,6 +1795,8 @@ ap_ack: .skip 8
 ap_counter: .skip 8
 ap_guard_normal: .skip 8
 ap_guard_ist: .skip 8
+ap_work_go: .skip 8
+ap_work_done: .skip 8
 ap_count: .skip 8
 ap_ids: .skip 4
 .endif
