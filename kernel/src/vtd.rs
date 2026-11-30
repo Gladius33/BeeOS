@@ -15,8 +15,10 @@ pub(crate) struct Capabilities {
 pub(crate) enum Error { Profile, Invalid, Unsupported, Active }
 pub(crate) fn lab_profile(inv:&crate::dmar::Inventory)->bool {
     // Deliberately narrow: no arbitrary firmware-supplied MMIO access.
+    // A scoped DRHD is sufficient to read registers, NOT to establish DMA
+    // coverage. Never infer requester ownership from this probe.
     inv.units.iter().flatten().count()==1 &&
-        inv.units[0].is_some_and(|u|u.base==LAB_BASE && u.segment==0 && u.include_all)
+        inv.units[0].is_some_and(|u|u.base==LAB_BASE && u.segment==0 && (u.include_all || u.scopes>0))
         && inv.reserved.iter().all(Option::is_none)
 }
 pub(crate) fn decode(r:Registers)->Result<Capabilities,Error>{
@@ -90,6 +92,11 @@ mod tests{
     }
     #[test]fn no_read_for_untrusted_profile(){
         let i=inv();assert!(inspect(&i,|base|{assert_eq!(base,LAB_BASE);Some(regs())}).is_ok());
+        let mut scoped=i.clone();
+        scoped.units[0].as_mut().unwrap().include_all=false;
+        assert_eq!(inspect(&scoped,|_|panic!()),Err(Error::Profile));
+        scoped.units[0].as_mut().unwrap().scopes=1;
+        assert!(inspect(&scoped,|base|{assert_eq!(base,LAB_BASE);Some(regs())}).is_ok());
         let mut bad=i.clone();bad.units[0].as_mut().unwrap().base+=4096;
         assert_eq!(inspect(&bad,|_|panic!()),Err(Error::Profile));
         let mut bad=i.clone();bad.units[1]=bad.units[0];
