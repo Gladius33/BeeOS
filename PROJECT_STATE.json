@@ -1,9 +1,9 @@
 {
-  "milestone": "G04C.6",
+  "milestone": "G04C.7",
   "status": "proposed",
-  "source_baseline": "G04C.5 merged 203bf9a; post-merge CI 46461729447 passed",
-  "next": "G04C general SMP scheduler and persistent execution revocation; G04B dynamic frame-backed loading, fault containment, full ABI and XSAVE policy; G05A DMA/monitor enforcement",
-  "security_claim": "CPU-only epoch-bound static data-page revoke/reuse and injected nonresponsive AP timeout witness; no executable revoke race, DMA or general SMP guarantee",
+  "source_baseline": "G04C.6 merged 3f68766; post-merge CI 46462649843 passed",
+  "next": "G04C preemptive per-CPU user context migration and executable revocation; G04B dynamic frame-backed loading, general fault containment, syscall ABI and XSAVE policy; G05A DMA/monitor",
+  "security_claim": "bounded cooperative trusted SMP scheduler with actual job migration and block/wake witnesses; no preemptive SMP user contexts or general security guarantee",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }

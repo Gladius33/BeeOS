@@ -24,14 +24,14 @@ def run_case(name, expected):
     markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:WX:PASS"]
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
-        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
+        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
     else:
         markers.extend(["BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
         if "BEE:MMAP:REJECT" in log:
             sys.exit(f"{name}: unexpected memory-map rejection")
         if name in ("bee-smp2", "bee-smp4", "bee-smp-timeout"):
-            markers.extend(["BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:FRAMES:PASS"])
+            markers.extend(["BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS"])
             if name == "bee-smp-timeout":
                 markers.append("BEE:SMP:REVOKE_TIMEOUT:PASS")
                 if any(m in log for m in ("BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS")):
@@ -40,7 +40,7 @@ def run_case(name, expected):
                 markers.extend(["BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS"])
                 if "BEE:SMP:REVOKE_TIMEOUT:PASS" in log:
                     sys.exit(f"{name}: unexpected timeout")
-        elif any(m in log for m in ("BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS")):
+        elif any(m in log for m in ("BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS")):
             sys.exit(f"{name}: unexpected SMP witness")
         if expected == 33:
             markers.append("BEE:BOOT:PASS")

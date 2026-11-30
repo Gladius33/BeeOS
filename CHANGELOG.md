@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04C.7
+- Add a bounded Rust SMP scheduler with exclusive per-CPU dispatch leases, affinity masks, cooperative yield, blocked/wake state, stale sequence rejection and terminal exit.
+- Run 16 resumable kernel jobs over eight steps each on actual BSP/AP workers. Force every continuation to a different CPU; verify 112 migrations, 64 block/wake transitions and exact final payloads.
+- Add six host tests and require BEE:SMP:SCHED:PASS in all three SMP cases, retaining all nine boots. IRQ-masked cooperative work only; preemptive user context migration and general scheduler integration remain open. CI pending.
+
 ## Unreleased — G04C.6
 - Add atomic epoch-bound CPU revocation, complete acknowledgement before scrub, permanent quarantine on timeout or failed scrub.
 - Connect actual AP shootdown handlers; repurpose a reserved static data page after full acknowledgement. New four-vCPU timeout boot masks interrupts on slot 3 and verifies unchanged old data and denied late acknowledgement.
