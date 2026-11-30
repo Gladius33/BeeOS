@@ -8,8 +8,8 @@ Security is P0. Build an original 64-bit OS from scratch, not a Linux derivative
 | G02 | Fix boot regressions, prove NX/W^X and supervisor write protection, negative fault tests | Merged; PR #2 and post-merge CI passed |
 | G03 | Physical allocator, memory-map validation, protected objects | Merged; PR #3 host-tests and six QEMU cases passed |
 | G04 | Real IRQ, cooperative actor scheduling and bounded IPC | Merged; post-merge CI 46419156288 passed |
-| G04B | Ring-3 contexts, TSS/IST, guarded stacks, preemption, syscall ABI and service-domain boundaries | Required P0; G04B.1, G04B.2a and G04B.3a merged; G04B.3b x87/SSE and G04B.2b scoped capability witnesses proposed; general domain lifecycle and ABI open |
-| G04C | SMP/AP startup, per-CPU state, synchronization and acknowledged TLB shootdown | Required P0; open |
+| G04B | Ring-3 contexts, TSS/IST, guarded stacks, preemption, syscall ABI and service-domain boundaries | Required P0; G04B.1, G04B.2a, G04B.3a and legacy x87/SSE/scoped capability witnesses merged; general domain lifecycle and ABI open |
+| G04C | SMP/AP startup, per-CPU state, synchronization and acknowledged TLB shootdown | Required P0; G04C.1 QEMU AP/IPI shootdown witness proposed |
 | G05A | Hardware monitor isolation, IOMMU/SMMU DMA and revocation enforcement | Required P0; open |
 | G05 | Original Triphylax A/B/C and independent reference monitor M; adversarial validation | Planned |
 | G06 | Drivers, storage, network and recovery | Planned |

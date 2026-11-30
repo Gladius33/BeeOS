@@ -3,11 +3,13 @@ import subprocess
 import sys
 
 CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
-         ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35)]
+         ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35),
+         ("bee-smp2", 33), ("bee-smp4", 33)]
 
 def run_case(name, expected):
+    cpus = {"bee-smp2": "2", "bee-smp4": "4"}.get(name, "1")
     cmd = ["qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64,+nx",
-           "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
+           "-m", "128M", "-smp", cpus, "-display", "none", "-monitor", "none",
            "-serial", "stdio", "-no-reboot", "-no-shutdown", "-nic", "none",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel",
            f"build/{name}.bin"]
@@ -22,12 +24,16 @@ def run_case(name, expected):
     markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:WX:PASS"]
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
-        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:BOOT:PASS")):
+        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
     else:
         markers.extend(["BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
         if "BEE:MMAP:REJECT" in log:
             sys.exit(f"{name}: unexpected memory-map rejection")
+        if name in ("bee-smp2", "bee-smp4"):
+            markers.append("BEE:SMP:SHOOTDOWN:PASS")
+        elif "BEE:SMP:SHOOTDOWN:PASS" in log:
+            sys.exit(f"{name}: unexpected SMP witness")
         if expected == 33:
             markers.append("BEE:BOOT:PASS")
         elif "BEE:BOOT:PASS" in log:

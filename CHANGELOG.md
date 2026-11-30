@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G04C.1
+- Add explicit 2/4-vCPU QEMU images: directed xAPIC INIT/SIPI, original real-to-long-mode AP trampoline, distinct AP stacks, atomic ready/counter witnesses and IPI-driven acknowledged TLB invalidation after a replacement mapping.
+- Preserve six previous boots, require BEE:SMP:SHOOTDOWN:PASS only in the two new boots. Fixed laboratory APIC topology and reserved low trampoline; no general firmware discovery, scheduler, frame reuse or hardware qualification. CI pending.
+
 ## Unreleased — G04B.3b / G04B.2b (partial)
 - Preserve legacy x87 and XMM0–15 state through FXSAVE64/FXRSTOR64, test private x87 and SIMD tokens across timer preemption, restore the original kernel state and CR0/CR4.
 - Reject the other fixed domain's capability handle before any syscall dereference, in addition to prior invalid-span checks.
