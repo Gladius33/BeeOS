@@ -48,7 +48,7 @@ fn header(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64)->Result<([u8;4],u32)> {
     if !(36..=MAX_TABLE).contains(&n) {return Err(Error::Format);}
     Ok(([h[0],h[1],h[2],h[3]],n))
 }
-pub(crate) fn discover(r:&mut impl FnMut(u64,&mut [u8])->bool,bsp:u8)->Result<Topology> {
+pub(crate) fn find_table(r:&mut impl FnMut(u64,&mut [u8])->bool,wanted:&[u8;4])->Result<Option<(u64,u32)>> {
     let b=read::<2>(r,0x40e)?;
     let ebda=u64::from(u16::from_le_bytes(b))*16;
     let mut rsdp=None;
@@ -68,17 +68,20 @@ pub(crate) fn discover(r:&mut impl FnMut(u64,&mut [u8])->bool,bsp:u8)->Result<To
     if (width==8 && &sig!=b"XSDT") || (width==4 && &sig!=b"RSDT")
         || (n-36)%width!=0 || (n-36)/width>MAX_ROOT_ENTRIES {return Err(Error::Format);}
     checksum(r,root,n)?;
-    let mut madt=None;
+    let mut found=None;
     for i in 0..(n-36)/width {
         let entry=root+36+u64::from(i*width);
         let addr=if width==8 {u64::from_le_bytes(read::<8>(r,entry)?)} else {u64::from(u32::from_le_bytes(read::<4>(r,entry)?))};
         let (sig,len)=header(r,addr)?;
-        if &sig==b"APIC" {
-            if madt.is_some(){return Err(Error::Duplicate);}
-            madt=Some((addr,len));
+        if &sig==wanted {
+            if found.is_some(){return Err(Error::Duplicate);}
+            found=Some((addr,len));
         }
     }
-    let (addr,n)=madt.ok_or(Error::Missing)?;
+    Ok(found)
+}
+pub(crate) fn discover(r:&mut impl FnMut(u64,&mut [u8])->bool,bsp:u8)->Result<Topology> {
+    let (addr,n)=find_table(r,b"APIC")?.ok_or(Error::Missing)?;
     parse_madt(r,addr,n,bsp)
 }
 fn parse_madt(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u32,bsp:u8)->Result<Topology> {

@@ -10,6 +10,8 @@ mod domain;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod acpi;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod dmar;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
@@ -482,6 +484,16 @@ mod boot {
             line(b"BEE:MMAP:REJECT"); finish(false);
         };
         line(b"BEE:MMAP:PASS");
+        // Read-only firmware inventory; never enable bus mastering or DMA here.
+        match acpi::find_table(&mut firmware_read,b"DMAR") {
+            Ok(None) => line(b"BEE:DMAR:ABSENT"),
+            Ok(Some((addr,n))) => match dmar::parse(&mut firmware_read,addr,n) {
+                Ok(_) => line(b"BEE:DMAR:INVENTORY:PASS"),
+                Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
+            },
+            Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
+        }
+        line(b"BEE:DMA:ASSIGNMENT:DISABLED");
         if !memory_self_test(&map) { line(b"BEE:FAIL"); finish(false); }
         line(b"BEE:FRAMES:PASS");
         // Finish the G03 scratch operations before enabling IRQs. The timer

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G05A.1 (partial)
+- Add bounded read-only Intel DMAR discovery through the existing ACPI root walker; validate checksum, address width, DRHD and RMRR lengths and alignment, PCI scope paths, unit uniqueness and capacity. Reject unsupported records rather than silently ignoring them.
+- Six parser tests; require absence on existing valid-map PC boots and inventory on a new q35 Intel IOMMU boot. No MMIO or device assignment; no DMA isolation claim. CI pending.
+- Reference: Intel VT-d architecture specification, BIOS considerations (DMAR), https://cdrdv2-public.intel.com/774206/vt-directed-io-spec%20.pdf .
+
 ## Unreleased — G05 protocol model (partial)
 - Add a bounded no_std admission and retirement model: match immutable reference identity, generation, epoch and digest against B, C and independent M observations; require modeled CPU/DMA write freeze and absence of executable aliases.
 - Require exclusive CPU leases, complete CPU and DMA acknowledgement masks, successful scrub and non-overflowing generation before reuse eligibility; quarantine on timeout or failed scrub.
