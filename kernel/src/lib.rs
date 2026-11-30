@@ -11,6 +11,8 @@ mod domain;
 mod acpi;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod smp_frames;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -373,9 +375,50 @@ mod boot {
         true
     }
     static SMP_WORK:smp_work::Work=smp_work::Work::new();
+    static SMP_FRAMES:smp_frames::Frames=smp_frames::Frames::new();
+    // Only the trusted worker owns this slot's PTE; no other CPU installs
+    // the same virtual leaf. No IRQ, PCID, persistent mapping or DMA here.
+    fn smp_window(slot:usize,pte:*mut u64,addr:u64,op:impl FnOnce(*mut u64)->bool)->bool{
+        if slot>=4 || pte.is_null() || !(memory::ARENA_START..memory::ARENA_END).contains(&addr)
+            || addr%memory::PAGE!=0 {return false;}
+        let va=0x210000+slot*4096;
+        unsafe{
+            if core::ptr::read_volatile(pte)!=0{return false;}
+            core::ptr::write_volatile(pte,addr|3|(1u64<<63));
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            let ok=op(va as *mut u64);
+            core::ptr::write_volatile(pte,0);
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            ok && core::ptr::read_volatile(pte)==0
+        }
+    }
     #[no_mangle]
-    extern "C" fn bee_smp_worker(slot:usize)->u64 {
-        u64::from(SMP_WORK.worker(slot))
+    extern "C" fn bee_smp_worker(slot:usize,pte:*mut u64)->u64 {
+        if slot>=4 || !SMP_WORK.worker(slot){return 0;}
+        let owner=slot as u8+1;
+        let scrub=|addr|smp_window(slot,pte,addr,|p|{
+            for i in 0..512{unsafe{core::ptr::write_volatile(p.add(i),0);}}
+            (0..512).all(|i|unsafe{core::ptr::read_volatile(p.add(i))==0})
+        });
+        for round in 1..=64u64{
+            let Some(a)=SMP_FRAMES.allocate(owner,scrub) else{return 0;};
+            let Some(b)=SMP_FRAMES.allocate(owner,scrub) else{return 0;};
+            let token=(u64::from(owner)<<32)|round;
+            if a==b || SMP_FRAMES.access(owner%4+1,a,|_|false) {return 0;}
+            for (h,t) in [(a,token),(b,!token)]{
+                if !SMP_FRAMES.access(owner,h,|addr|smp_window(slot,pte,addr,|p|{
+                    if !(0..512).all(|i|unsafe{core::ptr::read_volatile(p.add(i))==0}){return false;}
+                    for i in 0..512{unsafe{core::ptr::write_volatile(p.add(i),t^(i as u64));}}
+                    true
+                })){return 0;}
+            }
+            for (h,t) in [(a,token),(b,!token)]{
+                if !SMP_FRAMES.access(owner,h,|addr|smp_window(slot,pte,addr,|p|
+                    (0..512).all(|i|unsafe{core::ptr::read_volatile(p.add(i))==t^(i as u64)})))
+                    || !SMP_FRAMES.release(owner,h,scrub) || SMP_FRAMES.access(owner,h,|_|false){return 0;}
+            }
+        }
+        1
     }
     #[no_mangle]
     pub extern "C" fn rust_entry() -> ! {
@@ -432,10 +475,11 @@ mod boot {
             let Ok(t)=acpi::discover(&mut firmware_read,bsp) else {line(b"BEE:ACPI:REJECT");finish(false);};
             if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
             line(b"BEE:ACPI:MADT:PASS");
-            if !SMP_WORK.prepare(t.count) {line(b"BEE:FAIL");finish(false);}
-            if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() || !SMP_WORK.verify() {line(b"BEE:FAIL");finish(false);}
+            if !SMP_WORK.prepare(t.count) || !SMP_FRAMES.prepare(&map) {line(b"BEE:FAIL");finish(false);}
+            if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() || !SMP_WORK.verify() || !SMP_FRAMES.verify_free() {line(b"BEE:FAIL");finish(false);}
             line(b"BEE:SMP:CPU_LOCAL:PASS");
             line(b"BEE:SMP:WORK_IPC:PASS");
+            line(b"BEE:SMP:FRAMES:PASS");
             line(b"BEE:SMP:SHOOTDOWN:PASS");
         }
         unsafe { bee_fault_probe(); }

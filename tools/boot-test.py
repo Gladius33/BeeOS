@@ -24,15 +24,15 @@ def run_case(name, expected):
     markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:WX:PASS"]
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
-        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:BOOT:PASS")):
+        if any(m in log for m in ("BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
     else:
         markers.extend(["BEE:MMAP:PASS","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
         if "BEE:MMAP:REJECT" in log:
             sys.exit(f"{name}: unexpected memory-map rejection")
         if name in ("bee-smp2", "bee-smp4"):
-            markers.extend(["BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SHOOTDOWN:PASS"])
-        elif any(m in log for m in ("BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SHOOTDOWN:PASS")):
+            markers.extend(["BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS"])
+        elif any(m in log for m in ("BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS")):
             sys.exit(f"{name}: unexpected SMP witness")
         if expected == 33:
             markers.append("BEE:BOOT:PASS")

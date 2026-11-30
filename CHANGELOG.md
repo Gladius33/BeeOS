@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04C.5
+- Add an atomic bounded data-frame ledger using the validated Multiboot memory map; CAS ownership, exclusive access callbacks, generation tags and permanent retirement on failed scrub/access or generation exhaustion.
+- Give BSP/AP workers distinct supervisor RW/NX scratch leaves; each CPU performs 64 rounds of two simultaneous frame allocations, writes/checks unique full-page patterns, scrubs and releases; reject foreign/stale handles and verify all temporary leaves are removed.
+- Add four host tests, including concurrent frame ownership and exhaustion, and require BEE:SMP:FRAMES:PASS in both SMP boots. No persistent user mappings, DMA, general allocator integration or revocation guarantee. CI pending.
+
 ## Unreleased — G04C.4
 - Run concurrent Rust kernel work on all discovered CPU slots (including BSP) behind an atomic arrival barrier; each CPU claims 64 shared tickets exactly once and exchanges 64 ordered messages with its ring neighbor using non-overwriting SPSC mailboxes.
 - Verify exact per-CPU quotas, ticket ownership, empty mailboxes and complete arrival/completion bitmaps before accepting SMP work; fail closed on bounded wait failures.

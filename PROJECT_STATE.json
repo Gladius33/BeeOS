@@ -1,9 +1,9 @@
 {
-  "milestone": "G04C.4",
+  "milestone": "G04C.5",
   "status": "proposed",
-  "source_baseline": "G04C.3 merged 0682b19; PR CI 46458747045 passed; G04C.2 post-merge CI 46458133941 passed",
-  "next": "G04C per-CPU scratch and concurrent frame ownership, general scheduler and acknowledged revocation stress/timeout injection; G04B dynamic frame-backed loading and full capability ABI remain required",
-  "security_claim": "bounded concurrent trusted kernel work and ordered IPC witnesses on fixed QEMU 2/4-vCPU profiles; no general SMP or physical hardware guarantee",
+  "source_baseline": "G04C.4 merged 1461c01; post-merge CI 46459484134 passed",
+  "next": "G04C.6 acknowledged revoke/quarantine timeout injection and general scheduler; G04B dynamic frame-backed loading and full capability ABI remain required",
+  "security_claim": "bounded concurrent trusted data-frame ownership and temporary per-CPU mappings in QEMU; no persistent user mapping, DMA or general SMP guarantee",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }
