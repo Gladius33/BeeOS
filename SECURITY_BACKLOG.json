@@ -57,7 +57,8 @@
         "G04C.2 merged 11682db; PR CI 46457896519 passed; ACPI MADT topology discovery and actual APIC IDs; no P0 closure",
         "G04C.3 merged 0682b19; PR CI 46458747045 passed; AP-local descriptor tables and guarded IST fault/IPI witnesses; no P0 closure",
         "G04C.4 merged 1461c01; post-merge CI 46459484134 passed; concurrent ticket claims and ordered IPC witness",
-        "G04C.5 proposed: atomic data-frame ledger, distinct per-CPU scratch leaves and full-page patterns/scrub; CI pending; no P0 closure"
+        "G04C.5 merged 203bf9a; post-merge CI 46461729447 passed; atomic data-frame ownership and per-CPU scratch witness",
+        "G04C.6 proposed: actual CPU-only static data-page revoke, acknowledged scrub/reuse and injected nonresponsive AP timeout; CI pending; no P0 closure"
       ]
     },
     {

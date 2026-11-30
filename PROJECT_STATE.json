@@ -1,9 +1,9 @@
 {
-  "milestone": "G04C.5",
+  "milestone": "G04C.6",
   "status": "proposed",
-  "source_baseline": "G04C.4 merged 1461c01; post-merge CI 46459484134 passed",
-  "next": "G04C.6 acknowledged revoke/quarantine timeout injection and general scheduler; G04B dynamic frame-backed loading and full capability ABI remain required",
-  "security_claim": "bounded concurrent trusted data-frame ownership and temporary per-CPU mappings in QEMU; no persistent user mapping, DMA or general SMP guarantee",
+  "source_baseline": "G04C.5 merged 203bf9a; post-merge CI 46461729447 passed",
+  "next": "G04C general SMP scheduler and persistent execution revocation; G04B dynamic frame-backed loading, fault containment, full ABI and XSAVE policy; G05A DMA/monitor enforcement",
+  "security_claim": "CPU-only epoch-bound static data-page revoke/reuse and injected nonresponsive AP timeout witness; no executable revoke race, DMA or general SMP guarantee",
   "verification": "CI pending",
   "mandatory_security_backlog": "SECURITY_BACKLOG.json"
 }

@@ -13,6 +13,8 @@ mod acpi;
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod revocation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -374,6 +376,35 @@ mod boot {
         }
         true
     }
+    static REVOKE:revocation::Revocation=revocation::Revocation::new();
+    #[no_mangle]
+    extern "C" fn bee_revoke_begin(mask:u64)->u64 {
+        u64::from(mask<=u64::from(u8::MAX) && REVOKE.begin(1,mask as u8))
+    }
+    #[no_mangle]
+    extern "C" fn bee_revoke_ack(slot:u64)->u64 {
+        u64::from(slot<=3 && REVOKE.ack(1,slot as u8))
+    }
+    #[no_mangle]
+    extern "C" fn bee_revoke_finish(timeout:u64,old:*mut u64)->u64 {
+        use revocation::Finish;
+        if timeout>1 || old.is_null() || (old as usize)&4095!=0{return 0;}
+        let unchanged=||unsafe{core::ptr::read_volatile(old)==0x1234 &&
+            (1..512).all(|i|core::ptr::read_volatile(old.add(i))==0)};
+        if !unchanged(){return 0;}
+        match REVOKE.finish(1,timeout==1,||{
+            for i in 0..512{unsafe{core::ptr::write_volatile(old.add(i),0);}}
+            (0..512).all(|i|unsafe{core::ptr::read_volatile(old.add(i))==0})
+        }){
+            Finish::Recycled if timeout==0=>{
+                unsafe{core::ptr::write_volatile(old,0x9abc);}
+                u64::from(unsafe{core::ptr::read_volatile(old)==0x9abc})
+            },
+            Finish::Quarantined if timeout==1 && unchanged() && REVOKE.is_quarantined(1)
+                && !REVOKE.ack(1,3)=>2,
+            _=>0
+        }
+    }
     static SMP_WORK:smp_work::Work=smp_work::Work::new();
     static SMP_FRAMES:smp_frames::Frames=smp_frames::Frames::new();
     // Only the trusted worker owns this slot's PTE; no other CPU installs
@@ -476,11 +507,14 @@ mod boot {
             if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
             line(b"BEE:ACPI:MADT:PASS");
             if !SMP_WORK.prepare(t.count) || !SMP_FRAMES.prepare(&map) {line(b"BEE:FAIL");finish(false);}
-            if unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)}!=1 || !protections_ok() || !SMP_WORK.verify() || !SMP_FRAMES.verify_free() {line(b"BEE:FAIL");finish(false);}
+            let result=unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)};
+            if !(1..=2).contains(&result) || !protections_ok() || !SMP_WORK.verify() || !SMP_FRAMES.verify_free() {line(b"BEE:FAIL");finish(false);}
             line(b"BEE:SMP:CPU_LOCAL:PASS");
             line(b"BEE:SMP:WORK_IPC:PASS");
             line(b"BEE:SMP:FRAMES:PASS");
+            if result==2 {line(b"BEE:SMP:REVOKE_TIMEOUT:PASS");finish(false);}
             line(b"BEE:SMP:SHOOTDOWN:PASS");
+            line(b"BEE:SMP:REVOKE_REUSE:PASS");
         }
         unsafe { bee_fault_probe(); }
         line(b"BEE:BOOT:PASS");

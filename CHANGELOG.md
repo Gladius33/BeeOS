@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G04C.6
+- Add atomic epoch-bound CPU revocation, complete acknowledgement before scrub, permanent quarantine on timeout or failed scrub.
+- Connect actual AP shootdown handlers; repurpose a reserved static data page after full acknowledgement. New four-vCPU timeout boot masks interrupts on slot 3 and verifies unchanged old data and denied late acknowledgement.
+- Five host tests and ninth QEMU boot. CPU-only static witness, not executable revocation, general allocator or DMA enforcement. CI pending.
+
 ## Unreleased — G04C.5
 - Add an atomic bounded data-frame ledger using the validated Multiboot memory map; CAS ownership, exclusive access callbacks, generation tags and permanent retirement on failed scrub/access or generation exhaustion.
 - Give BSP/AP workers distinct supervisor RW/NX scratch leaves; each CPU performs 64 rounds of two simultaneous frame allocations, writes/checks unique full-page patterns, scrubs and releases; reject foreign/stale handles and verify all temporary leaves are removed.

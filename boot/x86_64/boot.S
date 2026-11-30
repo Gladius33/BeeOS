@@ -1068,7 +1068,7 @@ preempt_code_end:
 bee_smp_expected:
 .if BEE_FAULT_TEST == 6
     mov $2,%eax
-.elseif BEE_FAULT_TEST == 7
+.elseif BEE_FAULT_TEST == 7 || BEE_FAULT_TEST == 8
     mov $4,%eax
 .else
     xor %eax,%eax
@@ -1077,7 +1077,7 @@ bee_smp_expected:
 
 .global bee_smp_probe
 bee_smp_probe:
-.if BEE_FAULT_TEST == 6 || BEE_FAULT_TEST == 7
+.if BEE_FAULT_TEST >= 6
     cli
     push %rbx
     push %r12
@@ -1269,9 +1269,11 @@ ap_work_complete:
     jne fault
     add $8,%rax
     loop 1b
-    /* Every AP primed its TLB with the old R/NX translation. Publish a
-     * new leaf and send each AP an IPI. Do not reuse the old frame.
-     */
+    /* Start the CPU-only revocation transaction before replacing the leaf. */
+    mov %r14,%rdi
+    call bee_revoke_begin
+    cmp $1,%rax
+    jne fault
     lea ap_new_page(%rip),%rax
     or $1,%rax
     bts $63,%rax
@@ -1292,8 +1294,30 @@ ap_wait_ack:
     je ap_all_acked
     pause
     loop ap_wait_ack
+.if BEE_FAULT_TEST == 8
+    cmpq $6,ap_ack(%rip)
+    jne fault
+    mov $1,%edi
+    lea ap_old_page(%rip),%rsi
+    call bee_revoke_finish
+    cmp $2,%rax
+    jne fault
+    mov $2,%r15d
+    jmp ap_complete
+.else
     jmp fault
+.endif
 ap_all_acked:
+.if BEE_FAULT_TEST == 8
+    jmp fault
+.endif
+    xor %edi,%edi
+    lea ap_old_page(%rip),%rsi
+    call bee_revoke_finish
+    cmp $1,%rax
+    jne fault
+    mov $1,%r15d
+ap_complete:
     mov %r13,%rax
     shl $10,%rax
     cmp %rax,ap_counter(%rip)
@@ -1304,7 +1328,7 @@ ap_all_acked:
     movl $0xff,0x2000f0
     movq $0,scratch_pt(%rip)
     invlpg 0x200000
-    mov $1,%eax
+    mov %r15d,%eax
     pop %r15
     pop %r14
     pop %r13
@@ -1503,6 +1527,15 @@ ap_guard_ist_resume:
     jne fault
     lock btsq %r12,ap_work_done(%rip)
     jc fault
+.if BEE_FAULT_TEST == 8
+    cmp $3,%r12
+    jne 3f
+    /* Deliberately never service the shootdown IPI. */
+    cli
+4:  hlt
+    jmp 4b
+3:
+.endif
     /* IRQ handler invalidates and observes the replacement translation. */
     sti
 2:  hlt
@@ -1571,6 +1604,24 @@ ap_ipi:
     movl $0,0x2000b0
     /* Clear saved IF: after IRET the AP stays halted, no further work. */
     andq $-513,32(%rsp)       /* two pushed regs + RIP, CS, RFLAGS */
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    mov %r12,%rdi
+    call bee_revoke_ack
+    cmp $1,%rax
+    jne fault
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
     lock btsq %r12,ap_ack(%rip)
     jc fault
     pop %rcx
@@ -1789,7 +1840,7 @@ preempt_fx_a: .skip 512
 preempt_fx_b: .skip 512
 preempt_fx_kernel: .skip 512
 
-.if BEE_FAULT_TEST == 6 || BEE_FAULT_TEST == 7
+.if BEE_FAULT_TEST >= 6
 .balign 4096
 ap_root: .skip 20480
 ap_old_page: .skip 4096

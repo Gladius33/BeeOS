@@ -4,8 +4,8 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 python3 tools/check-security-backlog.py
 cargo build --manifest-path kernel/Cargo.toml --locked --release --target x86_64-unknown-none
-names=(bee bee-ro bee-nx bee-null bee-rodata bee-bad-mmap bee-smp2 bee-smp4)
-for mode in 0 1 2 3 4 5 6 7; do
+names=(bee bee-ro bee-nx bee-null bee-rodata bee-bad-mmap bee-smp2 bee-smp4 bee-smp-timeout)
+for mode in 0 1 2 3 4 5 6 7 8; do
   name="${names[$mode]}"
   as --64 --defsym BEE_FAULT_TEST="$mode" -o "build/$name.o" boot/x86_64/boot.S
   ld -nostdlib -z max-page-size=0x1000 -T boot/x86_64/linker.ld \
