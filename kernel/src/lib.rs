@@ -15,6 +15,8 @@ mod smp_work;
 mod smp_frames;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod revocation;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod smp_scheduler;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
@@ -406,6 +408,8 @@ mod boot {
         }
     }
     static SMP_WORK:smp_work::Work=smp_work::Work::new();
+    static SMP_SCHED:smp_scheduler::Scheduler=smp_scheduler::Scheduler::new();
+    static SMP_COUNT:core::sync::atomic::AtomicUsize=core::sync::atomic::AtomicUsize::new(0);
     static SMP_FRAMES:smp_frames::Frames=smp_frames::Frames::new();
     // Only the trusted worker owns this slot's PTE; no other CPU installs
     // the same virtual leaf. No IRQ, PCID, persistent mapping or DMA here.
@@ -425,7 +429,8 @@ mod boot {
     }
     #[no_mangle]
     extern "C" fn bee_smp_worker(slot:usize,pte:*mut u64)->u64 {
-        if slot>=4 || !SMP_WORK.worker(slot){return 0;}
+        let n=SMP_COUNT.load(core::sync::atomic::Ordering::Acquire);
+        if slot>=4 || !SMP_WORK.worker(slot) || !SMP_SCHED.worker(slot,n){return 0;}
         let owner=slot as u8+1;
         let scrub=|addr|smp_window(slot,pte,addr,|p|{
             for i in 0..512{unsafe{core::ptr::write_volatile(p.add(i),0);}}
@@ -506,11 +511,13 @@ mod boot {
             let Ok(t)=acpi::discover(&mut firmware_read,bsp) else {line(b"BEE:ACPI:REJECT");finish(false);};
             if t.count as u64!=expected || !protections_ok(){line(b"BEE:ACPI:REJECT");finish(false);}
             line(b"BEE:ACPI:MADT:PASS");
-            if !SMP_WORK.prepare(t.count) || !SMP_FRAMES.prepare(&map) {line(b"BEE:FAIL");finish(false);}
+            if !SMP_WORK.prepare(t.count) || !SMP_FRAMES.prepare(&map) || !SMP_SCHED.prepare_witness(t.count) {line(b"BEE:FAIL");finish(false);}
+            SMP_COUNT.store(t.count,core::sync::atomic::Ordering::Release);
             let result=unsafe{bee_smp_probe(t.ids.as_ptr(),t.count)};
-            if !(1..=2).contains(&result) || !protections_ok() || !SMP_WORK.verify() || !SMP_FRAMES.verify_free() {line(b"BEE:FAIL");finish(false);}
+            if !(1..=2).contains(&result) || !protections_ok() || !SMP_WORK.verify() || !SMP_FRAMES.verify_free() || !SMP_SCHED.verify_witness() {line(b"BEE:FAIL");finish(false);}
             line(b"BEE:SMP:CPU_LOCAL:PASS");
             line(b"BEE:SMP:WORK_IPC:PASS");
+            line(b"BEE:SMP:SCHED:PASS");
             line(b"BEE:SMP:FRAMES:PASS");
             if result==2 {line(b"BEE:SMP:REVOKE_TIMEOUT:PASS");finish(false);}
             line(b"BEE:SMP:SHOOTDOWN:PASS");
