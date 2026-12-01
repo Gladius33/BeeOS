@@ -506,3 +506,109 @@ fn fixture_dual_denials(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topol
     }
     true
 }
+
+ // Fixed dual-laboratory allocation. Reuse A's lower-table storage from
+ // the mutually exclusive single fixture. Never return pages to allocator.
+static mut DUAL_L3_B:vtd_root::Table=vtd_root::Table::zero();
+static mut DUAL_L2_B:vtd_root::Table=vtd_root::Table::zero();
+static mut DUAL_L1_B:vtd_root::Table=vtd_root::Table::zero();
+struct DualGuestAccess{regs:VtdMmio,root:u64}
+impl vtd_mapping::DualTableAccess for DualGuestAccess{
+    fn read(&mut self,pa:u64,index:usize)->u64{dual_read(pa,index)}
+    fn write(&mut self,pa:u64,index:usize,value:u64){dual_write(pa,index,value)}
+    fn synchronize(&mut self)->bool{
+        unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+        true
+    }
+    fn invalidate(&mut self)->bool{
+        vtd_root::invalidate_active_lab(&mut self.regs,self.root,1_000_000).is_ok()
+    }
+}
+fn dual_translation_pages()->[u64;10]{
+    let p=dual_pages();
+    [core::ptr::addr_of_mut!(VTD_ROOT) as u64,core::ptr::addr_of_mut!(VTD_CONTEXT) as u64,
+     core::ptr::addr_of_mut!(EDU_L3) as u64,core::ptr::addr_of_mut!(EDU_L2) as u64,
+     core::ptr::addr_of_mut!(EDU_L1) as u64,p[1],
+     core::ptr::addr_of_mut!(DUAL_L3_B) as u64,core::ptr::addr_of_mut!(DUAL_L2_B) as u64,
+     core::ptr::addr_of_mut!(DUAL_L1_B) as u64,p[3]]
+}
+fn dual_transition(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    bars:[u64;2],plan:&vtd_mapping::DualPlan,from:u8,to:u8)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,true) ||
+        fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))!=Ok(bars){return false;}
+    let root=dual_translation_pages()[0];
+    fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+        use vtd_root::Registers;
+        let mut a=DualGuestAccess{regs:VtdMmio(va),root};
+        a.regs.read32(0x1c)==3<<30 && a.regs.read64(0x20)==root &&
+            plan.transition(&mut a,from,to).is_ok()
+    })==Some(true) && fixture_fault_empty(map,true)
+}
+fn dual_selected_pattern(d:usize,i:usize)->u64{dual_pattern(d,i)^0x963c_725a_c581_0fed}
+fn dual_selected_canaries(p:[u64;4],states:[u8;2])->bool{
+    (0..2).all(|d|(0..512).all(|i|
+        dual_read(p[2*d],i)==dual_pattern(d,i) &&
+        dual_read(p[2*d+1],i)==match states[d]{
+            0=>EDU_SENTINEL,
+            1=>dual_selected_pattern(d,i),
+            2 if i<8=>dual_selected_pattern(d,i),
+            2=>EDU_SENTINEL,
+            _=>!EDU_SENTINEL,
+        }))
+}
+fn dual_selected_roundtrip(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    bars:[u64;2],plan:&vtd_mapping::DualPlan,mask:u8,d:usize,states:&mut [u8;2])->bool{
+    if d>=2 || mask&(1<<d)==0 || !plan.verify(mask,dual_read) ||
+        !dual_selected_canaries(dual_pages(),*states) || !fixture_fault_empty(map,true){return false;}
+    let p=dual_pages();
+    for i in 0..512{dual_write(p[2*d+1],i,dual_selected_pattern(d,i));}
+    states[d]=1;
+    if !fixture_dual_run(map,topology,bars,d,|dev|
+        edu::transfer_selective(dev,edu::Direction::LoadSource,EDU_BUDGET).is_ok()) ||
+        !plan.verify(mask,dual_read) || !fixture_fault_empty(map,true) ||
+        !dual_selected_canaries(p,*states){return false;}
+    for i in 0..512{dual_write(p[2*d+1],i,EDU_SENTINEL);}
+    states[d]=0;
+    if !fixture_dual_run(map,topology,bars,d,|dev|
+        edu::transfer_selective(dev,edu::Direction::StoreDestination,EDU_BUDGET).is_ok()){return false;}
+    states[d]=2;
+    plan.verify(mask,dual_read) && fixture_fault_empty(map,true) && dual_selected_canaries(p,*states)
+}
+fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !dual_deny_all_tables() || !fixture_fault_empty(map,true){return false;}
+    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    let p=dual_pages();let pages=dual_translation_pages();
+    let data=core::ptr::addr_of!(__data_start) as u64;
+    let end=core::ptr::addr_of!(__bss_end) as u64;
+    if !dual_pages_valid(map,p) || !dual_canaries(p,0) ||
+        pages.iter().any(|&a|a<data || a.checked_add(4096).is_none_or(|b|b>end) ||
+            !map.usable(a) || a==p[0] || a==p[2]){return false;}
+    let plan=fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+        use vtd_root::Registers;
+        let mut a=DualGuestAccess{regs:VtdMmio(va),root:pages[0]};
+        if a.regs.read32(0x1c)!=3<<30 || a.regs.read64(0x20)!=pages[0]{return None;}
+        let caps=vtd::decode(vtd::Registers{version:a.regs.read32(0),cap:a.regs.read64(8),
+            ecap:a.regs.read64(16),status:1<<30}).ok()?;
+        let plan=vtd_mapping::DualPlan::new(pages,[vtd_mapping::Rights::ReadWrite;2],
+            caps.sagaw,caps.mgaw,caps.domains).ok()?;
+        plan.prepare(&mut a).ok()?;
+        Some(plan)
+    }).flatten();
+    let Some(plan)=plan else{return false;};
+    if !dual_transition(map,topology,bars,&plan,0,1) ||
+        !dual_transition(map,topology,bars,&plan,1,3){return false;}
+    line(b"BEE:VTD:DUAL:PUBLISHED_PASS");
+    let mut states=[0;2];
+    for d in 0..2{
+        if !dual_selected_roundtrip(map,topology,bars,&plan,3,d,&mut states){return false;}
+        vtd_hex(b"BEE:VTD:DUAL:SELECTED_SID=",0x20+8*d as u64);
+        vtd_hex(b"BEE:VTD:DUAL:SELECTED_PA=",p[2*d+1]);
+        vtd_hex(b"BEE:VTD:DUAL:SELECTED_IOVA=",vtd_mapping::IOVA);
+        vtd_hex(b"BEE:VTD:DUAL:SELECTED_BYTES=",edu::CANARY_BYTES);
+    }
+    line(b"BEE:VTD:DUAL:SELECTED_PASS");
+    // All pages remain pinned. No allocator reuse or concurrent traffic.
+    dual_transition(map,topology,bars,&plan,3,2) &&
+        dual_transition(map,topology,bars,&plan,2,0) &&
+        dual_selected_canaries(p,states)
+}
