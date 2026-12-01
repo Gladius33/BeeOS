@@ -74,14 +74,20 @@ fn fixture_canary_check(f:&FixtureEdu,copied:bool)->bool{
             core::ptr::read_volatile(f.destination.add(i))==wanted
     })}
 }
-fn fixture_edu_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f:&FixtureEdu,load:bool)->bool{
+enum FixtureTransfer{RoundTrip,Store,Load}
+fn fixture_edu_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f:&FixtureEdu,op:FixtureTransfer)->bool{
     fixture_pci_scope(||{
         let result=fixture_mmio(map,f.bar,0x100000,|va|{
             let enabled=pci_topology::enable_edu_bus_master(f.node,f.bar,fixture_pci_read,fixture_pci_write).is_ok();
             let transferred=if enabled{
                 let mut device=EduMmio(va);
-                (!load || edu::transfer(&mut device,f.pair,edu::Direction::LoadSource,EDU_BUDGET).is_ok()) &&
-                edu::transfer(&mut device,f.pair,edu::Direction::StoreDestination,EDU_BUDGET).is_ok()
+                match op{
+                    FixtureTransfer::RoundTrip=>
+                        edu::transfer(&mut device,f.pair,edu::Direction::LoadSource,EDU_BUDGET).is_ok() &&
+                        edu::transfer(&mut device,f.pair,edu::Direction::StoreDestination,EDU_BUDGET).is_ok(),
+                    FixtureTransfer::Store=>edu::transfer(&mut device,f.pair,edu::Direction::StoreDestination,EDU_BUDGET).is_ok(),
+                    FixtureTransfer::Load=>edu::transfer(&mut device,f.pair,edu::Direction::LoadSource,EDU_BUDGET).is_ok(),
+                }
             }else{false};
             // Always attempt cleanup, even if enable readback or transfer failed.
             let disabled=pci_topology::disable_bus_master(f.node,fixture_pci_read,fixture_pci_write).is_ok();
@@ -111,9 +117,36 @@ fn fixture_edu_control(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolo
         core::ptr::write_volatile(source.add(i),edu_pattern(i));
         core::ptr::write_volatile(destination.add(i),EDU_SENTINEL);
     }}
-    if !fixture_canary_check(&f,false) || !fixture_edu_run(map,topology,&f,true) ||
+    if !fixture_canary_check(&f,false) || !fixture_edu_run(map,topology,&f,FixtureTransfer::RoundTrip) ||
         !fixture_canary_check(&f,true) || !fixture_fault_empty(map,false){return None;}
     vtd_hex(b"BEE:EDU:BAR=",bar);
     vtd_hex(b"BEE:EDU:CONTROL_BYTES=",edu::CANARY_BYTES);
     Some(f)
+}
+
+fn fixture_edu_fault(map:&memory::MemoryMap<'_>,page:u64,direction:vtd_fault::Direction)->Option<vtd_fault::Fault>{
+    fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+        vtd_fault::take_edu_denial(&mut VtdMmio(va),page,direction,1_000_000).ok()).flatten()
+}
+fn fixture_edu_denials(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f:&FixtureEdu)->bool{
+    if unsafe{bee_vtd_fixture()}!=1 || !fixture_canary_check(f,true) || !fixture_fault_empty(map,true){return false;}
+    // The device SRAM contains the known positive-control source pattern.
+    // Replace the destination with a different sentinel before the write.
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
+    if !fixture_canary_check(f,false) ||
+        !fixture_edu_run(map,topology,f,FixtureTransfer::Store) ||
+        !fixture_canary_check(f,false){return false;}
+    let Some(write)=fixture_edu_fault(map,f.destination as u64,vtd_fault::Direction::Write)else{return false;};
+    vtd_hex(b"BEE:EDU:WRITE_FAULT_PA=",write.address);
+    vtd_hex(b"BEE:EDU:WRITE_FAULT_SID=",u64::from(write.source));
+    line(b"BEE:EDU:WRITE_DENIED");
+    // A second independent request, after verified empty fault log.
+    if !fixture_fault_empty(map,true) ||
+        !fixture_edu_run(map,topology,f,FixtureTransfer::Load) ||
+        !fixture_canary_check(f,false){return false;}
+    let Some(read)=fixture_edu_fault(map,f.source as u64,vtd_fault::Direction::Read)else{return false;};
+    vtd_hex(b"BEE:EDU:READ_FAULT_PA=",read.address);
+    vtd_hex(b"BEE:EDU:READ_FAULT_SID=",u64::from(read.source));
+    line(b"BEE:EDU:READ_DENIED");
+    fixture_canary_check(f,false) && fixture_fault_empty(map,true)
 }
