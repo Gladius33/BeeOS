@@ -607,6 +607,26 @@ fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Top
         vtd_hex(b"BEE:VTD:DUAL:SELECTED_BYTES=",edu::CANARY_BYTES);
     }
     line(b"BEE:VTD:DUAL:SELECTED_PASS");
+    // Both contexts are active. A numerical physical address from the
+    // other domain must not become an implicit identity mapping.
+    for (d,requester) in [vtd_fault::DualRequester::A,vtd_fault::DualRequester::B].into_iter().enumerate(){
+        for (dir,fault_dir) in [(edu::Direction::StoreDestination,vtd_fault::Direction::Write),
+            (edu::Direction::LoadSource,vtd_fault::Direction::Read)]{
+            if !plan.verify(3,dual_read) || !fixture_fault_empty(map,true) ||
+                !dual_selected_canaries(p,states) ||
+                !fixture_dual_run(map,topology,bars,d,|dev|
+                    edu::transfer_dual_peer(dev,&plan,d,dir,EDU_BUDGET).is_ok()){return false;}
+            let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+                vtd_fault::take_dual_peer_denial(&mut VtdMmio(va),&plan,requester,fault_dir,1_000_000).ok()).flatten();
+            let Some(fault)=fault else{return false;};
+            if !plan.verify(3,dual_read) || !fixture_fault_empty(map,true) ||
+                !dual_selected_canaries(p,states){return false;}
+            vtd_hex(if fault_dir==vtd_fault::Direction::Write{b"BEE:VTD:DUAL:PEER_WRITE_SID="}
+                else{b"BEE:VTD:DUAL:PEER_READ_SID="},u64::from(fault.source));
+            vtd_hex(b"BEE:VTD:DUAL:PEER_DENIED_IOVA=",fault.address);
+        }
+    }
+    line(b"BEE:VTD:DUAL:PEER_DENIAL_PASS");
     // All pages remain pinned. No allocator reuse or concurrent traffic.
     dual_transition(map,topology,bars,&plan,3,2) &&
         dual_transition(map,topology,bars,&plan,2,0) &&
