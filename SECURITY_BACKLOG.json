@@ -102,7 +102,9 @@
         "G05A.3b.2a merged 4fbb2d9; PR CI 46587373013 passed.",
         "G05A.3b.2b proposed: bounded PCI bridge traversal, explicit endpoint/subtree path resolution, duplicate and missing-scope diagnostics, real downstream PCI guest witness; CI pending. No ACS/ARI/alias or requester coverage proof, no bus master control, no translation enable or P0 closure.",
         "G05A.3b.2b merged c649f97; PR CI 46609072686 passed.",
-        "G05A.3b.3a proposed: checked 16-bit BME clear for observed functions, no outstanding transaction drain or requester coverage guarantee; CI pending. No P0 closure."
+        "G05A.3b.3a proposed: checked 16-bit BME clear for observed functions, no outstanding transaction drain or requester coverage guarantee; CI pending. No P0 closure.",
+        "G05A.3b.3a merged 77759ae; PR CI 46617947285 passed.",
+        "G05A.3b.3b proposed: second independent topology snapshot with all observed BME bits clear and unchanged other command bits; CI pending. No DMA drain or alias coverage proof. Physical qualification deferred to final core consolidation; P0 gates unchanged."
       ]
     },
     {

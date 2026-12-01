@@ -713,6 +713,19 @@ mod boot {
                     if !valid{line(b"BEE:PCI:BME:REJECT");finish(false);}
                     vtd_hex(b"BEE:PCI:BME_CLEARED=",disabled);
                     line(b"BEE:PCI:BME:PASS");
+                    // A second independent enumeration catches changes after
+                    // individual readbacks; it still cannot establish DMA drain.
+                    let recheck=topology.verify_disabled(|address|{
+                        let value:u32;
+                        unsafe{
+                            asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
+                            asm!("in eax, dx",in("dx")0xcfcu16,out("eax")value,options(nostack,preserves_flags));
+                        }
+                        value
+                    });
+                    unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
+                    if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
+                    line(b"BEE:PCI:BME_RECHECK:PASS");
                     line(b"BEE:DMAR:COVERAGE:UNPROVEN");
                 },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }

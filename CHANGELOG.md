@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G05A.3b.3b (partial)
+- Independently enumerate the bounded PCI topology again after BME disable; reject changed identities, bridge windows, command bits, missing or new functions. Three host tests and mandatory witness in both IOMMU guest profiles. CI pending.
+- G05A.3b.3a merged in PR #26; CI 46617947285 passed. No requester coverage or transaction drain proof. Translation and device assignment stay disabled.
+- Physical qualification is scheduled for final core consolidation, with P0 acceptance requirements unchanged.
+
 ## Unreleased — G05A.3b.3a
 - Clear observed PCI Command.BME using 16-bit writes and verify identity and command readback; reject failure. Two host tests. No transaction-drain or coverage guarantee; translation and assignment remain disabled. CI pending.
 - G05A.3b.2b merged in PR #25; CI 46609072686 passed.
