@@ -96,7 +96,9 @@
         "G05A.2 diagnostic CI 46534714659: scoped DRHD at expected base and segment, no RMRR, rejected by initial include-all assumption. Correct read-only profile to allow nonempty explicit scopes; requester coverage still unknown, no translation enable or P0 closure. CI pending.",
         "G05A.2 merged ac1bac8; PR CI 46534975817 passed (65 host tests and 10 boots), actual emulated VER/CAP/ECAP/GSTS reads.",
         "G05A.3a proposed: pinned root/context pages with all device contexts absent, actual RTADDR/SRTP/RTPS witness, translation deliberately disabled; timeout leaves pages pinned. No requester coverage, DMA denial, independent M or P0 closure. CI pending.",
-        "G05A.3a merged f2b6ae9; PR CI 46535414578 succeeded. G05A.3b.1 proposed: bounded read-only bus-zero PCI inventory and command-bit observation; no bus-master disable, bridge traversal, requester coverage or P0 closure. CI pending."
+        "G05A.3a merged f2b6ae9; PR CI 46535414578 succeeded. G05A.3b.1 proposed: bounded read-only bus-zero PCI inventory and command-bit observation; no bus-master disable, bridge traversal, requester coverage or P0 closure. CI pending.",
+        "G05A.3b.1 merged cb72115; PR CI 46572818306 passed.",
+        "G05A.3b.2a proposed: diagnostic direct endpoint scope correlation; unsupported bridge paths and duplicate endpoints rejected by diagnostic parser; no coverage or authorization claim; translation disabled; CI pending."
       ]
     },
     {
