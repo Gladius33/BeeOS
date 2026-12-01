@@ -137,6 +137,7 @@ mod boot {
         static domain_b_data: u8;
         fn bee_preempt_probe() -> u64;
         fn bee_smp_expected() -> u64;
+        fn bee_vtd_fixture() -> u64;
         fn bee_smp_probe(ids: *const u8, count: usize) -> u64;
         static task_stack_a: u8;
         static task_stack_a_top: u8;
@@ -511,7 +512,7 @@ mod boot {
     }
     // Fixed Q35 laboratory, before AP startup. The firmware coverage gate
     // is mandatory for TE; a rejected profile may only invalidate with TE off.
-    fn vtd_apply_root(map:&memory::MemoryMap<'_>,declared_coverage:bool)->bool {
+    fn vtd_apply_root(map:&memory::MemoryMap<'_>,activation_authorized:bool)->bool {
         let root=core::ptr::addr_of_mut!(VTD_ROOT).cast::<u64>();
         let context=core::ptr::addr_of_mut!(VTD_CONTEXT).cast::<u64>();
         let rp=root as u64;let cp=context as u64;
@@ -535,7 +536,7 @@ mod boot {
             asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));
             core::ptr::write_volatile(pte,vtd::LAB_BASE|3|8|16|(1u64<<63));
             asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
-            let result=if declared_coverage{
+            let result=if activation_authorized{
                 vtd_root::activate_deny_all(&mut VtdMmio(va),rp,1_000_000,true,||verify())
             }else{
                 vtd_root::invalidate_global(&mut VtdMmio(va),rp,1_000_000)
@@ -670,9 +671,15 @@ mod boot {
             line(b"BEE:MMAP:REJECT"); finish(false);
         };
         line(b"BEE:MMAP:PASS");
-        // Read-only firmware inventory; never enable bus mastering or DMA here.
+        // A distinct test-only link image, never an ordinary boot option.
+        let fixture=unsafe{bee_vtd_fixture()};
+        if fixture>1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+        if fixture==1{line(b"BEE:VTD:FIXTURE:FLAG");}
         match acpi::find_table(&mut firmware_read,b"DMAR") {
-            Ok(None) => line(b"BEE:DMAR:ABSENT"),
+            Ok(None) => {
+                if fixture==1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                line(b"BEE:DMAR:ABSENT");
+            },
             Ok(Some((addr,n))) => match dmar::parse(&mut firmware_read,addr,n) {
                 Ok(inv) => {
                     line(b"BEE:DMAR:INVENTORY:PASS");
@@ -747,9 +754,19 @@ mod boot {
                             vtd_hex(b"BEE:DMAR:INTERRUPT_SCOPES=",a.interrupt as u64);
                             vtd_hex(b"BEE:DMAR:UNLISTED=",a.observed_unlisted as u64);
                             line(b"BEE:DMAR:PATH_AUDIT:PASS");
+                            if fixture==1{
+                                if dmar::audit_q35_edu_fixture(&a,&topology).is_err(){
+                                    line(b"BEE:VTD:FIXTURE:REJECT");finish(false);
+                                }
+                                line(b"BEE:VTD:FIXTURE:IDENTITY_PASS");
+                            }
                             dmar::declared_requester_gate(&a,topology.count).is_ok()
                         },
-                        Err(_)=>{line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED");false},
+                        Err(_)=>{
+                            line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED");
+                            if fixture==1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                            false
+                        },
                     };
                     // BSP-only lab profile; no device assignment or translation.
                     // Disable observed functions using command-width I/O, preserving Status.
@@ -788,6 +805,18 @@ mod boot {
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
+                    if fixture==1{
+                        // Exact identity was checked above; the ordinary
+                        // firmware gate is NOT satisfied by this lab image.
+                        if declared_coverage || !vtd_apply_root(&map,true){
+                            line(b"BEE:VTD:FIXTURE:REJECT");finish(false);
+                        }
+                        line(b"BEE:VTD:INVALIDATE:PASS");
+                        line(b"BEE:VTD:FIXTURE:TE_PASS");
+                        // This experiment never enters ordinary boot, never
+                        // assigns a device and never claims physical coverage.
+                        line(b"BEE:VTD:FIXTURE:COMPLETE");finish(true);
+                    }
                     if !vtd_apply_root(&map,declared_coverage){
                         line(if declared_coverage{b"BEE:VTD:TE:REJECT"}else{b"BEE:VTD:INVALIDATE:REJECT"});
                         finish(false);
