@@ -54,6 +54,63 @@ pub(crate) fn install(regs:&mut impl Registers,root:u64,budget:u32)->Result<(),E
     }
     Err(Error::Timeout)
 }
+// Intel VT-d legacy register interface: CCMD, IOTLB, CAP.DRD/DWD,
+// ECAP.IRO and GSTS. No queued invalidation or device-TLB support here.
+const CCMD:usize=0x28;
+const BUSY:u64=1<<63;
+const CC_GLOBAL:u64=1<<61;
+const CC_ACTUAL:u64=3<<59;
+const IO_GLOBAL:u64=1<<60;
+const IO_ACTUAL:u64=3<<57;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum InvalidateError{Profile,State,Busy,Timeout,Granularity}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct InvalidationWitness{
+    pub read_drain_requested:bool,pub write_drain_requested:bool,
+}
+/// Sole-owner register protocol for an installed deny-all root, with TE off.
+/// No claim about endpoint caches, peer-to-peer or physical routing.
+/// Caller must keep tables pinned and abort on ANY uncertain completion.
+pub(crate) fn invalidate_global(regs:&mut impl Registers,root:u64,budget:u32)
+    ->Result<InvalidationWitness,InvalidateError>{
+    let ver=regs.read32(0);
+    let cap=regs.read64(8);
+    let ecap=regs.read64(16);
+    let status=regs.read32(GSTS);
+    let decoded=crate::vtd::decode(crate::vtd::Registers{version:ver,cap,ecap,status})
+        .map_err(|_|InvalidateError::Profile)?;
+    if root%PAGE!=0 || !(0x100000..0x200000).contains(&root) ||
+        status!=RTPS || regs.read64(ROOT_ADDR)!=root || budget==0{
+        return Err(InvalidateError::State);
+    }
+    let io=usize::from(decoded.iotlb_offset)+8;
+    if regs.read64(CCMD)&BUSY!=0 || regs.read64(io)&BUSY!=0{
+        return Err(InvalidateError::Busy);
+    }
+    let wait=|regs:&mut _,offset:usize,mask:u64,expected:u64|->Result<(),InvalidateError>{
+        for _ in 0..budget{
+            let value: u64=Registers::read64(regs,offset);
+            if value==u64::MAX{return Err(InvalidateError::State);}
+            if value&BUSY==0{
+                return if value&mask==expected{Ok(())}else{Err(InvalidateError::Granularity)};
+            }
+            core::hint::spin_loop();
+        }
+        Err(InvalidateError::Timeout)
+    };
+    regs.write64(CCMD,BUSY|CC_GLOBAL);
+    wait(regs,CCMD,CC_ACTUAL,1<<59)?;
+    if regs.read32(GSTS)!=RTPS || regs.read64(ROOT_ADDR)!=root ||
+        regs.read64(io)&BUSY!=0{return Err(InvalidateError::State);}
+    let read=cap&(1<<55)!=0;
+    let write=cap&(1<<54)!=0;
+    regs.write64(io,BUSY|IO_GLOBAL|(u64::from(read)<<49)|(u64::from(write)<<48));
+    wait(regs,io,IO_ACTUAL,1<<57)?;
+    if regs.read32(GSTS)!=RTPS || regs.read64(ROOT_ADDR)!=root{
+        return Err(InvalidateError::State);
+    }
+    Ok(InvalidationWitness{read_drain_requested:read,write_drain_requested:write})
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -64,6 +121,52 @@ mod tests{
         fn read64(&mut self,o:usize)->u64{assert_eq!(o,ROOT_ADDR);if self.bad_read{0}else{self.root}}
         fn write32(&mut self,o:usize,v:u32){assert_eq!(o,GCMD);self.writes+=1;self.command=v;if self.ack{self.status|=RTPS;}}
         fn write64(&mut self,o:usize,v:u64){assert_eq!(o,ROOT_ADDR);self.writes+=1;self.root=v;}
+    }
+    struct InvFake{status:u32,root:u64,cap:u64,cc:u64,io:u64,fail:u8,writes:Vec<(usize,u64)>}
+    impl InvFake{
+        fn new()->Self{Self{status:RTPS,root:0x110000,
+            cap:2|(6<<8)|(47<<16)|(0x22<<24)|(3<<40)|(3<<54),
+            cc:0,io:0,fail:0,writes:Vec::new()}}
+    }
+    impl Registers for InvFake{
+        fn read32(&mut self,o:usize)->u32{match o{0=>0x10,GSTS=>self.status,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{8=>self.cap,16=>0xf<<8,ROOT_ADDR=>self.root,
+            CCMD=>self.cc,0xf8=>self.io,_=>panic!()}}
+        fn write32(&mut self,_:usize,_:u32){panic!()}
+        fn write64(&mut self,o:usize,v:u64){
+            self.writes.push((o,v));
+            match o{
+                CCMD=>self.cc=match self.fail{1=>BUSY,2=>0,_=>1<<59},
+                0xf8=>self.io=match self.fail{3=>BUSY,4=>0,_=>1<<57},
+                _=>panic!()
+            }
+        }
+    }
+    #[test]fn global_invalidation_orders_context_before_iotlb(){
+        let mut f=InvFake::new();
+        assert_eq!(invalidate_global(&mut f,0x110000,3),
+            Ok(InvalidationWitness{read_drain_requested:true,write_drain_requested:true}));
+        assert_eq!(f.writes,vec![(CCMD,BUSY|CC_GLOBAL),(0xf8,BUSY|IO_GLOBAL|(3<<48))]);
+        let mut f=InvFake::new();f.cap&=!(3<<54);
+        assert_eq!(invalidate_global(&mut f,0x110000,3),
+            Ok(InvalidationWitness{read_drain_requested:false,write_drain_requested:false}));
+        assert_eq!(f.writes[1].1,BUSY|IO_GLOBAL);
+    }
+    #[test]fn global_invalidation_refuses_active_or_busy(){
+        for mode in 0..5{
+            let mut f=InvFake::new();
+            match mode{0=>f.status|=1<<31,1=>f.cc=BUSY,2=>f.io=BUSY,3=>f.root=0,4=>f.status=0,_=>unreachable!()}
+            assert!(invalidate_global(&mut f,0x110000,3).is_err());
+            assert!(f.writes.is_empty());
+        }
+    }
+    #[test]fn global_invalidation_fails_closed_on_timeout_or_wrong_granularity(){
+        for mode in 1..=4{
+            let mut f=InvFake::new();f.fail=mode;
+            let expected=if mode%2==1{InvalidateError::Timeout}else{InvalidateError::Granularity};
+            assert_eq!(invalidate_global(&mut f,0x110000,3),Err(expected));
+            assert_eq!(f.writes.len(),if mode<=2{1}else{2});
+        }
     }
     #[test] fn exact_legacy_table_layout(){
         assert_eq!(core::mem::size_of::<Table>(),4096);
