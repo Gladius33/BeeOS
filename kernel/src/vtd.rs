@@ -105,3 +105,119 @@ mod tests{
         assert_eq!(inspect(&bad,|_|panic!()),Err(Error::Profile));
     }
 }
+
+// G05A.6d.3 — monitor-owned interrupt route lifecycle model.
+// Intel VT-d architecture, interrupt remapping and interrupt-entry cache
+// invalidation. Not an IRTE encoder or live hardware backend. A trusted
+// monitor must bind the requester, reserve the vector, program a source-
+// validating IRTE, mask the endpoint and obtain actual IEC acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct InterruptRoute {
+    pub sid: u16,
+    pub vector: u8,
+    pub destination: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum RouteState { Vacant, Active(InterruptRoute), Revoking, Quarantined }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct RouteToken(u64);
+#[allow(dead_code)]
+pub(crate) struct RouteSlot { state: RouteState, epoch: u64 }
+
+#[allow(dead_code)]
+impl RouteSlot {
+    pub(crate) const fn new() -> Self {
+        Self { state: RouteState::Vacant, epoch: 0 }
+    }
+    // Fixed conservative laboratory vector range, not a system allocator.
+    pub(crate) fn publish(&mut self, route: InterruptRoute, reserved: bool)
+        -> Option<RouteToken>
+    {
+        if self.state != RouteState::Vacant || !reserved ||
+            !(0x40..=0xdf).contains(&route.vector) { return None; }
+        let Some(epoch) = self.epoch.checked_add(1) else {
+            self.state = RouteState::Quarantined;
+            return None;
+        };
+        self.epoch = epoch;
+        self.state = RouteState::Active(route);
+        Some(RouteToken(epoch))
+    }
+    pub(crate) fn permits(&self, token: RouteToken, route: InterruptRoute) -> bool {
+        token.0 == self.epoch && self.state == RouteState::Active(route)
+    }
+    pub(crate) fn begin_revoke(&mut self, token: RouteToken) -> bool {
+        if token.0 != self.epoch || !matches!(self.state, RouteState::Active(_)) {
+            return false;
+        }
+        self.state = RouteState::Revoking;
+        true
+    }
+    // Only the monitor may supply these observations. Missing evidence is
+    // terminal quarantine, not permission to retry using the same slot.
+    pub(crate) fn finish_revoke(&mut self, token: RouteToken,
+        endpoint_masked: bool, entry_absent: bool, cache_ack: bool) -> bool
+    {
+        if token.0 != self.epoch || self.state != RouteState::Revoking { return false; }
+        let safe = endpoint_masked && entry_absent && cache_ack;
+        self.state = if safe { RouteState::Vacant } else { RouteState::Quarantined };
+        safe
+    }
+}
+
+#[cfg(test)]
+mod interrupt_route_tests {
+    use super::*;
+    fn route() -> InterruptRoute { InterruptRoute { sid: 0x20, vector: 0x50, destination: 1 } }
+    #[test]
+    fn exact_source_vector_and_destination_required() {
+        let mut s = RouteSlot::new();
+        let r = route();
+        assert_eq!(s.publish(r, false), None);
+        let token = s.publish(r, true).unwrap();
+        assert!(s.permits(token, r));
+        assert!(!s.permits(token, InterruptRoute { sid: 0x28, ..r }));
+        assert!(!s.permits(token, InterruptRoute { vector: 0x51, ..r }));
+        assert!(!s.permits(token, InterruptRoute { destination: 2, ..r }));
+        assert_eq!(s.publish(r, true), None);
+    }
+    #[test]
+    fn revocation_blocks_stale_tokens_and_reuse() {
+        let mut s = RouteSlot::new();
+        let r = route();
+        let a = s.publish(r, true).unwrap();
+        assert!(s.begin_revoke(a));
+        assert!(!s.permits(a, r));
+        assert_eq!(s.publish(r, true), None);
+        assert!(s.finish_revoke(a, true, true, true));
+        let b = s.publish(r, true).unwrap();
+        assert_ne!(a, b);
+        assert!(!s.begin_revoke(a));
+        assert!(!s.permits(a, r));
+        assert!(s.permits(b, r));
+    }
+    #[test]
+    fn incomplete_revocation_is_terminal() {
+        for mask in 0..7 {
+            let mut s = RouteSlot::new();
+            let a = s.publish(route(), true).unwrap();
+            assert!(s.begin_revoke(a));
+            assert!(!s.finish_revoke(a, mask & 1 != 0, mask & 2 != 0, mask & 4 != 0));
+            assert!(!s.finish_revoke(a, true, true, true));
+            assert_eq!(s.publish(route(), true), None);
+        }
+    }
+    #[test]
+    fn reserved_vectors_and_epoch_overflow_fail_closed() {
+        let mut s = RouteSlot::new();
+        for vector in [0, 0x20, 0x3f, 0xe0, 0xff] {
+            assert_eq!(s.publish(InterruptRoute { vector, ..route() }, true), None);
+        }
+        s.epoch = u64::MAX;
+        assert_eq!(s.publish(route(), true), None);
+        assert_eq!(s.state, RouteState::Quarantined);
+    }
+}
