@@ -65,6 +65,11 @@ impl Topology {
     /// No new, removed or changed function may be admitted. This is snapshot
     /// evidence, not proof of transaction drain, alias coverage or permanence.
     pub(crate) fn verify_disabled(&self, read:impl FnMut(u32)->u32)->Result<(),Error>{
+        self.verify_edu_mask(0,read)
+    }
+    /// Exact dual fixture only. All other nodes must remain BME clear.
+    pub(crate) fn verify_edu_mask(&self,mask:u8,read:impl FnMut(u32)->u32)->Result<(),Error>{
+        if mask&!3!=0{return Err(Error::Invalid);}
         let current=Self::scan(read)?;
         if self.count!=current.count || self.buses!=current.buses ||
            self.parents!=current.parents || self.limits!=current.limits{
@@ -73,6 +78,17 @@ impl Topology {
         for (old,new) in self.nodes[..self.count].iter().zip(&current.nodes[..current.count]){
             let mut expected=old.ok_or(Error::Invalid)?;
             expected.info.command &= !4;
+            let d=match expected.bdf{
+                Bdf{bus:0,device:4,function:0}=>Some(0),
+                Bdf{bus:0,device:5,function:0}=>Some(1),
+                _=>None,
+            };
+            if d.is_some_and(|i|mask&(1<<i)!=0){
+                if expected.info.vendor!=0x1234 || expected.info.product!=0x11e8 || expected.bridge.is_some(){
+                    return Err(Error::Invalid);
+                }
+                expected.info.command|=4;
+            }
             if *new!=Some(expected){return Err(Error::Invalid);}
         }
         Ok(())
@@ -183,6 +199,29 @@ pub(crate) fn enable_dual_edu_bus_master(topology:&Topology,index:usize,bars:[u6
     let slot=4+index as u8;
     let node=topology.nodes[topology.find(Bdf{bus:0,device:slot,function:0}).ok_or(Error::Missing)?].ok_or(Error::Missing)?;
     enable_edu_at(node,slot,bars[index],&mut read,&mut write_command)
+}
+/// Pair activation is limited to the exact dual fixture. The caller must
+/// always disable both endpoints on exit, including partial enable failure.
+pub(crate) fn enable_dual_pair(topology:&Topology,bars:[u64;2],
+    mut read:impl FnMut(u32)->u32,mut write:impl FnMut(u32,u16))->Result<(),Error>{
+    if dual_edu_bars(topology,&mut read)?!=bars{return Err(Error::Invalid);}
+    for d in 0..2{
+        let slot=4+d as u8;
+        let node=topology.nodes[topology.find(Bdf{bus:0,device:slot,function:0}).ok_or(Error::Missing)?].ok_or(Error::Missing)?;
+        enable_edu_at(node,slot,bars[d],&mut read,&mut write)?;
+    }
+    verify_dual_pair(topology,bars,read)
+}
+pub(crate) fn verify_dual_pair(topology:&Topology,bars:[u64;2],
+    mut read:impl FnMut(u32)->u32)->Result<(),Error>{
+    topology.verify_edu_mask(3,&mut read)?;
+    for d in 0..2{
+        let bdf=Bdf{bus:0,device:4+d as u8,function:0};
+        if topology.find(bdf).is_none() || u64::from(read(address(bdf,0x10).ok_or(Error::Invalid)?))!=bars[d]{
+            return Err(Error::Invalid);
+        }
+    }
+    Ok(())
 }
 fn enable_edu_at(node:Node,slot:u8,expected_bar:u64,
     mut read:impl FnMut(u32)->u32,mut write_command:impl FnMut(u32,u16))->Result<(),Error>{

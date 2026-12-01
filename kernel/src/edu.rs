@@ -76,6 +76,40 @@ pub(crate) fn transfer_dual_peer(r:&mut impl Registers,plan:&crate::vtd_mapping:
 fn transfer_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64,budget:u32)
     ->Result<(),Error>{
     if budget==0{return Err(Error::Timeout);}
+    start_fixed(r,src,dst,dir)?.finish(r,budget)
+}
+/// Non-copyable witness of a command observed RUNning. The fixed fixture
+/// must bind it to the same independently validated BAR throughout.
+pub(crate) struct Pending{src:u64,dst:u64,dir:u64}
+impl Pending{
+    fn same(&self,r:&mut impl Registers)->bool{
+        r.read32(ID)==0x010000ed && r.read64(SRC)==self.src &&
+            r.read64(DST)==self.dst && r.read64(COUNT)==CANARY_BYTES
+    }
+    pub(crate) fn running(&self,r:&mut impl Registers)->bool{
+        self.same(r) && r.read64(CMD)==RUN|self.dir
+    }
+    pub(crate) fn finish(self,r:&mut impl Registers,budget:u32)->Result<(),Error>{
+        for _ in 0..budget{
+            let status=r.read64(CMD);
+            if status==self.dir{
+                return if self.same(r){Ok(())}else{Err(Error::Readback)};
+            }
+            if status!=RUN|self.dir{return Err(Error::Readback);}
+            core::hint::spin_loop();
+        }
+        Err(Error::Timeout)
+    }
+}
+/// Fixed IOVA only; the caller owns the requester and permanent buffers.
+pub(crate) fn start_selective(r:&mut impl Registers,direction:Direction)->Result<Pending,Error>{
+    let (src,dst,dir)=match direction{
+        Direction::LoadSource=>(crate::vtd_mapping::IOVA,BUFFER,0),
+        Direction::StoreDestination=>(BUFFER,crate::vtd_mapping::IOVA,TO_RAM),
+    };
+    start_fixed(r,src,dst,dir)
+}
+fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Error>{
     if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(SRC,src);
@@ -88,18 +122,7 @@ fn transfer_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64,budget:u32)
     // idle command, and then bounded completion with unchanged direction.
     r.write64(CMD,RUN|dir);
     if r.read64(CMD)!=RUN|dir{return Err(Error::Readback);}
-    for _ in 0..budget{
-        let status=r.read64(CMD);
-        if status==dir{
-            return if r.read32(ID)==0x010000ed && r.read64(SRC)==src &&
-                r.read64(DST)==dst && r.read64(COUNT)==CANARY_BYTES{
-                Ok(())
-            }else{Err(Error::Readback)};
-        }
-        if status!=RUN|dir{return Err(Error::Readback);}
-        core::hint::spin_loop();
-    }
-    Err(Error::Timeout)
+    Ok(Pending{src,dst,dir})
 }
 #[cfg(test)]
 mod tests{
@@ -142,6 +165,25 @@ mod tests{
         let mut f=Fake::new();f.values[3]=RUN;
         assert_eq!(transfer(&mut f,pair(),Direction::LoadSource,3),Err(Error::Busy));
         assert!(f.writes.is_empty());
+    }
+    #[test]fn split_commands_on_two_devices_and_bounded_completion(){
+        let mut a=Fake::new();let mut b=Fake::new();
+        a.mode=1;b.mode=1;
+        let x=start_selective(&mut a,Direction::LoadSource).unwrap();
+        let y=start_selective(&mut b,Direction::StoreDestination).unwrap();
+        assert!(x.running(&mut a));assert!(y.running(&mut b));
+        assert!(matches!(start_selective(&mut a,Direction::LoadSource),Err(Error::Busy)));
+        assert_eq!(x.finish(&mut a,2),Err(Error::Timeout));
+        b.mode=0;assert_eq!(y.finish(&mut b,2),Ok(()));
+    }
+    #[test]fn split_completion_checks_register_identity_and_metadata(){
+        let mut f=Fake::new();
+        let p=start_selective(&mut f,Direction::LoadSource).unwrap();
+        f.values[0]^=4096;
+        assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
+        let p=start_selective(&mut f,Direction::StoreDestination).unwrap();
+        f.id=0;assert!(!p.running(&mut f));
+        assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
     }
     #[test]fn timeout_or_ignored_command_never_counts_as_completion(){
         for (mode,err) in [(1,Error::Timeout),(2,Error::Readback),(3,Error::Readback)]{
