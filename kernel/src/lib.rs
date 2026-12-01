@@ -135,6 +135,7 @@ mod boot {
         static domain_b_data: u8;
         fn bee_preempt_probe() -> u64;
         fn bee_smp_expected() -> u64;
+        fn bee_vtd_fixture() -> u64;
         fn bee_smp_probe(ids: *const u8, count: usize) -> u64;
         static task_stack_a: u8;
         static task_stack_a_top: u8;
@@ -659,9 +660,15 @@ mod boot {
             line(b"BEE:MMAP:REJECT"); finish(false);
         };
         line(b"BEE:MMAP:PASS");
-        // Read-only firmware inventory; never enable bus mastering or DMA here.
+        // A distinct test-only link image, never an ordinary boot option.
+        let fixture=unsafe{bee_vtd_fixture()};
+        if fixture>1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+        if fixture==1{line(b"BEE:VTD:FIXTURE:FLAG");}
         match acpi::find_table(&mut firmware_read,b"DMAR") {
-            Ok(None) => line(b"BEE:DMAR:ABSENT"),
+            Ok(None) => {
+                if fixture==1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                line(b"BEE:DMAR:ABSENT");
+            },
             Ok(Some((addr,n))) => match dmar::parse(&mut firmware_read,addr,n) {
                 Ok(inv) => {
                     line(b"BEE:DMAR:INVENTORY:PASS");
@@ -736,9 +743,19 @@ mod boot {
                             vtd_hex(b"BEE:DMAR:INTERRUPT_SCOPES=",a.interrupt as u64);
                             vtd_hex(b"BEE:DMAR:UNLISTED=",a.observed_unlisted as u64);
                             line(b"BEE:DMAR:PATH_AUDIT:PASS");
+                            if fixture==1{
+                                if dmar::audit_q35_edu_fixture(&a,&topology).is_err(){
+                                    line(b"BEE:VTD:FIXTURE:REJECT");finish(false);
+                                }
+                                line(b"BEE:VTD:FIXTURE:IDENTITY_PASS");
+                            }
                             dmar::declared_requester_gate(&a,topology.count).is_ok()
                         },
-                        Err(_)=>{line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED");false},
+                        Err(_)=>{
+                            line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED");
+                            if fixture==1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                            false
+                        },
                     };
                     // BSP-only lab profile; no device assignment or translation.
                     // Disable observed functions using command-width I/O, preserving Status.
