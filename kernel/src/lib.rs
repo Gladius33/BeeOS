@@ -16,6 +16,8 @@ mod vtd;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod vtd_root;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod edu;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod pci;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod pci_topology;

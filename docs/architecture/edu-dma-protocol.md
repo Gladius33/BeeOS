@@ -1,0 +1,5 @@
+# EDU canary protocol — G05A.5c
+
+Status: host register protocol proposed, CI pending. No guest DMA invocation yet. The driver accepts two distinct, page-aligned dedicated laboratory canary addresses in the kernel-owned bootstrap region. The caller must independently verify actual pinned ownership. The only possible operations transfer 64 bytes between these pages and EDU SRAM offset 0x40000. Verify EDU identification, idle command and exact programmed register readback; require RUN to be observed and then clear within a fixed budget. Never request interrupts. Timeout, ignored commands and altered registers fail closed. No general DMA interface, device assignment or arbitrary target.
+
+A command completion is not proof of transfer or denial. The guest experiment must first show the same device can copy a canary with TE off, then show that TE deny-all prevents the transfer, retains the destination canary and produces a matching VT-d fault record. The experiment is restricted to the separately linked Q35/EDU test image; no physical operation or production security claim. Reference: https://www.qemu.org/docs/master/specs/edu.html.
