@@ -412,53 +412,97 @@ fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
  // Separate control pages remain pinned for the lifetime of the dual fixture.
 static mut DUAL_SOURCE_B:vtd_root::Table=vtd_root::Table::zero();
 static mut DUAL_DEST_B:vtd_root::Table=vtd_root::Table::zero();
-fn fixture_dual_controls(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
-    if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,false){return false;}
-    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
-    if bars.iter().any(|&b|!map.excludes_usable(b,0x100000)){return false;}
-    let pages=[core::ptr::addr_of_mut!(EDU_SOURCE) as u64,
+// All dual transfers are serialized with a fresh disabled-topology/BAR
+// witness before enabling exactly one requester. Never an ordinary driver API.
+fn fixture_dual_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    bars:[u64;2],d:usize,op:impl FnOnce(&mut EduMmio)->bool)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || d>=2 ||
+        bars.iter().any(|&b|!map.excludes_usable(b,0x100000)){return false;}
+    let Some(i)=topology.find(pci_topology::Bdf{bus:0,device:4+d as u8,function:0})else{return false;};
+    let Some(node)=topology.nodes[i]else{return false;};
+    fixture_pci_scope(||{
+        let transferred=fixture_mmio(map,bars[d],0x100000,|va|{
+            let enabled=pci_topology::enable_dual_edu_bus_master(topology,d,bars,fixture_pci_read,fixture_pci_write).is_ok();
+            let completed=enabled && op(&mut EduMmio(va));
+            let disabled=pci_topology::disable_bus_master(node,fixture_pci_read,fixture_pci_write).is_ok();
+            enabled && completed && disabled
+        });
+        let stable=pci_topology::dual_edu_bars(topology,fixture_pci_read)==Ok(bars);
+        transferred==Some(true) && stable
+    })
+}
+fn dual_pages()->[u64;4]{
+    [core::ptr::addr_of_mut!(EDU_SOURCE) as u64,
         core::ptr::addr_of_mut!(EDU_DESTINATION) as u64,
         core::ptr::addr_of_mut!(DUAL_SOURCE_B) as u64,
-        core::ptr::addr_of_mut!(DUAL_DEST_B) as u64];
+        core::ptr::addr_of_mut!(DUAL_DEST_B) as u64]
+}
+fn dual_pattern(d:usize,i:usize)->u64{
+    edu_pattern(i)^if d==0{0x1111_2222_3333_4444}else{0xaaaa_bbbb_cccc_dddd}
+}
+fn dual_read(p:u64,i:usize)->u64{unsafe{core::ptr::read_volatile((p as *const u64).add(i))}}
+fn dual_write(p:u64,i:usize,v:u64){unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)}}
+fn dual_pages_valid(map:&memory::MemoryMap<'_>,pages:[u64;4])->bool{
     let data=core::ptr::addr_of!(__data_start) as u64;
     let end=core::ptr::addr_of!(__bss_end) as u64;
     let rp=core::ptr::addr_of!(VTD_ROOT) as u64;
     let cp=core::ptr::addr_of!(VTD_CONTEXT) as u64;
-    for (i,&p) in pages.iter().enumerate(){
-        if p&4095!=0 || p<data || p+4096>end || !map.usable(p) || p==rp || p==cp || pages[..i].contains(&p){return false;}
-    }
+    pages.iter().enumerate().all(|(i,&p)|p&4095==0 && p>=data && p+4096<=end &&
+        map.usable(p) && p!=rp && p!=cp && !pages[..i].contains(&p))
+}
+fn dual_canaries(pages:[u64;4],mask:u8)->bool{
+    (0..2).all(|d|(0..512).all(|i|
+        dual_read(pages[2*d],i)==dual_pattern(d,i) &&
+        dual_read(pages[2*d+1],i)==if mask&(1<<d)!=0 && i<8{dual_pattern(d,i)}else{EDU_SENTINEL}))
+}
+fn fixture_dual_controls(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,false){return false;}
+    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    let pages=dual_pages();
+    if !dual_pages_valid(map,pages) || bars.iter().any(|&b|!map.excludes_usable(b,0x100000)){return false;}
     let Ok(a)=edu::CanaryPair::new(pages[0],pages[1])else{return false;};
     let Ok(b)=edu::CanaryPair::new(pages[2],pages[3])else{return false;};
     let pairs=[a,b];
-    let pattern=|d:usize,i:usize|edu_pattern(i)^if d==0{0x1111_2222_3333_4444}else{0xaaaa_bbbb_cccc_dddd};
-    let read=|p:u64,i:usize|unsafe{core::ptr::read_volatile((p as *const u64).add(i))};
-    let write=|p:u64,i:usize,v:u64|unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)};
-    for d in 0..2{for i in 0..512{write(pages[2*d],i,pattern(d,i));write(pages[2*d+1],i,EDU_SENTINEL);}}
-    let verify=|mask:u8|(0..2).all(|d|(0..512).all(|i|
-        read(pages[2*d],i)==pattern(d,i) &&
-        read(pages[2*d+1],i)==if mask&(1<<d)!=0 && i<8{pattern(d,i)}else{EDU_SENTINEL}));
-    if !verify(0){return false;}
+    for d in 0..2{for i in 0..512{dual_write(pages[2*d],i,dual_pattern(d,i));dual_write(pages[2*d+1],i,EDU_SENTINEL);}}
+    if !dual_canaries(pages,0){return false;}
     for d in 0..2{
-        let Some(i)=topology.find(pci_topology::Bdf{bus:0,device:4+d as u8,function:0})else{return false;};
-        let Some(node)=topology.nodes[i]else{return false;};
-        let result=fixture_pci_scope(||{
-            let transferred=fixture_mmio(map,bars[d],0x100000,|va|{
-                let enabled=pci_topology::enable_dual_edu_bus_master(topology,d,bars,fixture_pci_read,fixture_pci_write).is_ok();
-                let completed=if enabled{
-                    let mut device=EduMmio(va);
-                    edu::transfer(&mut device,pairs[d],edu::Direction::LoadSource,EDU_BUDGET).is_ok() &&
-                    edu::transfer(&mut device,pairs[d],edu::Direction::StoreDestination,EDU_BUDGET).is_ok()
-                }else{false};
-                let disabled=pci_topology::disable_bus_master(node,fixture_pci_read,fixture_pci_write).is_ok();
-                enabled && completed && disabled
-            });
-            let stable=pci_topology::dual_edu_bars(topology,fixture_pci_read)==Ok(bars);
-            transferred==Some(true) && stable
-        });
-        if !result || !verify((1u8<<(d+1))-1) || !fixture_fault_empty(map,false){return false;}
+        if !fixture_dual_run(map,topology,bars,d,|device|
+            edu::transfer(device,pairs[d],edu::Direction::LoadSource,EDU_BUDGET).is_ok() &&
+            edu::transfer(device,pairs[d],edu::Direction::StoreDestination,EDU_BUDGET).is_ok()) ||
+            !dual_canaries(pages,(1u8<<(d+1))-1) || !fixture_fault_empty(map,false){return false;}
         vtd_hex(b"BEE:VTD:DUAL:CONTROL_SID=",0x20+8*d as u64);
         vtd_hex(b"BEE:VTD:DUAL:CONTROL_BAR=",bars[d]);
         vtd_hex(b"BEE:VTD:DUAL:CONTROL_BYTES=",edu::CANARY_BYTES);
     }
-    verify(3)
+    dual_canaries(pages,3)
+}
+fn dual_deny_all_tables()->bool{
+    let rp=core::ptr::addr_of!(VTD_ROOT) as u64;
+    let cp=core::ptr::addr_of!(VTD_CONTEXT) as u64;
+    let Ok(pointer)=vtd_root::context_pointer(rp,cp)else{return false;};
+    (0..512).all(|i|dual_read(rp,i)==vtd_root::expected_word(i,pointer) && dual_read(cp,i)==0)
+}
+fn fixture_dual_denials(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,true) || !dual_deny_all_tables(){return false;}
+    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    let pages=dual_pages();
+    if !dual_pages_valid(map,pages) || !dual_canaries(pages,3){return false;}
+    for d in 0..2{for i in 0..512{dual_write(pages[2*d+1],i,EDU_SENTINEL);}}
+    for (d,requester) in [vtd_fault::DualRequester::A,vtd_fault::DualRequester::B].into_iter().enumerate(){
+        for (dir,fault_dir) in [(edu::Direction::StoreDestination,vtd_fault::Direction::Write),
+            (edu::Direction::LoadSource,vtd_fault::Direction::Read)]{
+            if !dual_canaries(pages,0) || !dual_deny_all_tables() || !fixture_fault_empty(map,true) ||
+                !fixture_dual_run(map,topology,bars,d,|device|edu::transfer_selective(device,dir,EDU_BUDGET).is_ok()){
+                return false;
+            }
+            let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+                vtd_fault::take_dual_unmapped(&mut VtdMmio(va),requester,fault_dir,1_000_000).ok()).flatten();
+            let Some(fault)=fault else{return false;};
+            if !dual_canaries(pages,0) || !dual_deny_all_tables() || !fixture_fault_empty(map,true){return false;}
+            vtd_hex(if fault_dir==vtd_fault::Direction::Write{b"BEE:VTD:DUAL:WRITE_DENIED_SID="}
+                else{b"BEE:VTD:DUAL:READ_DENIED_SID="},u64::from(fault.source));
+            vtd_hex(b"BEE:VTD:DUAL:DENIED_IOVA=",fault.address);
+        }
+    }
+    true
 }
