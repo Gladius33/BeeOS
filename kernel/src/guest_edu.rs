@@ -577,6 +577,48 @@ fn dual_selected_roundtrip(map:&memory::MemoryMap<'_>,topology:&pci_topology::To
     states[d]=2*epoch+2;
     plan.verify(mask,dual_read) && fixture_fault_empty(map,true) && dual_selected_canaries(p,*states)
 }
+/// Both commands must be observed in flight: after B's RUN acknowledgement
+/// A must still report RUN, without any intervening write to A's command.
+/// A/B BARs are independently guarded. No context writes while BME is set.
+fn dual_overlapping_commands(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    bars:[u64;2],plan:&vtd_mapping::DualPlan,dir:edu::Direction)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !plan.verify(3,dual_read) ||
+        !fixture_fault_empty(map,true) || bars.iter().any(|&b|!map.excludes_usable(b,0x100000)){
+        return false;
+    }
+    let Some(a)=topology.find(pci_topology::Bdf{bus:0,device:4,function:0}).and_then(|i|topology.nodes[i])else{return false;};
+    let Some(b)=topology.find(pci_topology::Bdf{bus:0,device:5,function:0}).and_then(|i|topology.nodes[i])else{return false;};
+    let success=fixture_pci_scope(||{
+        let enabled=pci_topology::enable_dual_pair(topology,bars,fixture_pci_read,fixture_pci_write).is_ok();
+        let result=if enabled{
+            (||{
+                let x=fixture_mmio(map,bars[0],0x100000,|va|
+                    edu::start_selective(&mut EduMmio(va),dir).ok()).flatten()?;
+                let y=fixture_mmio(map,bars[1],0x100000,|va|
+                    edu::start_selective(&mut EduMmio(va),dir).ok()).flatten()?;
+                if fixture_mmio(map,bars[0],0x100000,|va|x.running(&mut EduMmio(va)))!=Some(true){
+                    return None;
+                }
+                // Refuse the normal context transition before any table writes
+                // while both bus master enables are still asserted.
+                if dual_transition(map,topology,bars,plan,3,2) ||
+                    !plan.verify(3,dual_read) ||
+                    pci_topology::verify_dual_pair(topology,bars,fixture_pci_read).is_err(){
+                    return None;
+                }
+                if fixture_mmio(map,bars[0],0x100000,|va|x.finish(&mut EduMmio(va),EDU_BUDGET).is_ok())!=Some(true) ||
+                    fixture_mmio(map,bars[1],0x100000,|va|y.finish(&mut EduMmio(va),EDU_BUDGET).is_ok())!=Some(true){
+                    return None;
+                }
+                Some(())
+            })().is_some()
+        }else{false};
+        let off_a=pci_topology::disable_bus_master(a,fixture_pci_read,fixture_pci_write).is_ok();
+        let off_b=pci_topology::disable_bus_master(b,fixture_pci_read,fixture_pci_write).is_ok();
+        result && off_a && off_b && pci_topology::dual_edu_bars(topology,fixture_pci_read)==Ok(bars)
+    });
+    success && plan.verify(3,dual_read) && fixture_fault_empty(map,true)
+}
 fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !dual_deny_all_tables() || !fixture_fault_empty(map,true){return false;}
     let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
@@ -610,6 +652,22 @@ fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Top
         vtd_hex(b"BEE:VTD:DUAL:SELECTED_BYTES=",edu::CANARY_BYTES);
     }
     line(b"BEE:VTD:DUAL:SELECTED_PASS");
+    // Two distinct new patterns, overlapping LOAD commands then overlapping
+    // STORE commands. Verify all four pages before and after each batch.
+    for d in 0..2{for i in 0..512{dual_write(p[2*d+1],i,dual_selected_pattern(d,i,2));}}
+    states=[5,5];
+    if !dual_selected_canaries(p,states) ||
+        !dual_overlapping_commands(map,topology,bars,&plan,edu::Direction::LoadSource) ||
+        !dual_selected_canaries(p,states){return false;}
+    line(b"BEE:VTD:DUAL:OVERLAP_LOAD_PASS");
+    for d in 0..2{for i in 0..512{dual_write(p[2*d+1],i,EDU_SENTINEL);}}
+    states=[0,0];
+    if !dual_selected_canaries(p,states) ||
+        !dual_overlapping_commands(map,topology,bars,&plan,edu::Direction::StoreDestination){return false;}
+    states=[6,6];
+    if !dual_selected_canaries(p,states){return false;}
+    line(b"BEE:VTD:DUAL:OVERLAP_STORE_PASS");
+    line(b"BEE:VTD:DUAL:BUSY_REVOKE_REFUSED");
     // Both contexts are active. A numerical physical address from the
     // other domain must not become an implicit identity mapping.
     for (d,requester) in [vtd_fault::DualRequester::A,vtd_fault::DualRequester::B].into_iter().enumerate(){
