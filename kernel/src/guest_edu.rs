@@ -366,7 +366,23 @@ fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
     };
     if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore){
         line(b"BEE:EDU:RIGHTS_RO_STORE_COMMAND_REJECT");return false;}
-    if !permission_fault(ro,vtd_fault::Direction::Write){return false;}
+    // QEMU may reject an access on a cached permission without emitting
+    // a fresh FRCD record. The warm write must still leave all bytes intact.
+    // If a record exists, validate it exactly; foreign records are fatal.
+    let warm=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+        vtd_fault::diagnostic(&mut VtdMmio(va))).and_then(Result::ok);
+    match warm{
+        Some(Some(_))=>{if !permission_fault(ro,vtd_fault::Direction::Write){return false;}},
+        Some(None)=>{line(b"BEE:EDU:RIGHTS_WARM_NO_RECORD");},
+        None=>return false,
+    }
+    if !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false){return false;}
+    line(b"BEE:EDU:RIGHTS_WARM_WRITE_INTEGRITY:PASS");
+    // Invalidate without changing the mapping, then require a fresh exact
+    // second-level permission fault. Never substitute integrity for FRCD.
+    if !invalidate() || !stable() || !ro.verify(true,read) ||
+        !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        !permission_fault(ro,vtd_fault::Direction::Write){return false;}
     if !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false){
         line(b"BEE:EDU:RIGHTS_RO_CANARY_REJECT");return false;}
     if !unpublish(ro){line(b"BEE:EDU:RIGHTS_RO_UNPUBLISH_REJECT");return false;}
@@ -380,7 +396,9 @@ fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
         line(b"BEE:EDU:RIGHTS_WO_STORE_REJECT");return false;}
     line(b"BEE:EDU:READ_ONLY_LOAD_PASS");
     line(b"BEE:EDU:WRITE_ONLY_STORE_PASS");
-    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad){
+    // Require a cold denied read with exact independent FRCD evidence.
+    if !invalidate() || !stable() || !wo.verify(true,read) ||
+        !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad){
         line(b"BEE:EDU:RIGHTS_WO_LOAD_COMMAND_REJECT");return false;}
     if !permission_fault(wo,vtd_fault::Direction::Read) ||
         !stable() || !wo.verify(true,read) || !source_ok() ||
