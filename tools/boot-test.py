@@ -36,9 +36,9 @@ def run_case(name, expected):
     else:
         markers.extend(["BEE:MMAP:PASS",
                         "BEE:DMAR:INVENTORY:PASS" if iommu else "BEE:DMAR:ABSENT",
-                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS", "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:DMAR:COVERAGE:UNPROVEN"] if iommu else []),
+                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS", "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:DMAR:COVERAGE:UNPROVEN"] if iommu else []),
                         "BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
-        if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT", "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT")) or (not iommu and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
+        if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT", "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT", "BEE:DMAR:DECLARED_COVERAGE:REJECT")) or (not iommu and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
             sys.exit(f"{name}: unexpected VT-d capability result")
         if any(m in log for m in ("BEE:DMAR:REJECT",
                 "BEE:DMAR:ABSENT" if iommu else "BEE:DMAR:INVENTORY:PASS")):
