@@ -827,6 +827,10 @@ mod boot {
                             line(b"BEE:EDU:DENIAL:REJECT");finish(false);
                         }
                         line(b"BEE:EDU:DENIAL:PASS");
+                        if !fixture_edu_selective(&map,&topology,&control){
+                            line(b"BEE:EDU:SELECTIVE:REJECT");finish(false);
+                        }
+                        line(b"BEE:EDU:SELECTIVE:PASS");
                         // This experiment never enters ordinary boot, never
                         // assigns a device and never claims physical coverage.
                         line(b"BEE:VTD:FIXTURE:COMPLETE");finish(true);

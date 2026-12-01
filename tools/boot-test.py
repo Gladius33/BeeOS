@@ -51,9 +51,9 @@ def run_case(name, expected):
                         "BEE:DMAR:PATH_AUDIT:PASS", "BEE:VTD:FIXTURE:IDENTITY_PASS",
                         "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:EDU:CONTROL:PASS",
                         "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:FIXTURE:TE_PASS",
-                        "BEE:EDU:WRITE_DENIED", "BEE:EDU:READ_DENIED", "BEE:EDU:DENIAL:PASS",
+                        "BEE:EDU:WRITE_DENIED", "BEE:EDU:READ_DENIED", "BEE:EDU:DENIAL:PASS", "BEE:EDU:SELECTIVE:PASS",
                         "BEE:VTD:FIXTURE:COMPLETE"])
-        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:EDU:CONTROL:REJECT", "BEE:EDU:DENIAL:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
+        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:EDU:CONTROL:REJECT", "BEE:EDU:DENIAL:REJECT", "BEE:EDU:SELECTIVE:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
                      "BEE:DMAR:DECLARED_COVERAGE:REJECT", "BEE:VTD:TE:PASS",
                      "BEE:VTD:TE:REJECT", "BEE:VTD:INVALIDATE:REJECT",
                      "BEE:DMA:ASSIGNMENT:DISABLED", "BEE:FRAMES:PASS", "BEE:IRQ:PASS",
@@ -122,6 +122,9 @@ def run_case(name, expected):
             pages.extend(pa)
         if pages[0]==pages[1]:
             sys.exit(f"{name}: denial canaries overlap")
+        evidence = {k: [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:EDU:SELECTIVE_{k}=")] for k in ("IOVA","PA","BYTES")}
+        if evidence != {"IOVA":[0x400000],"PA":[pages[0]],"BYTES":[64]}:
+            sys.exit(f"{name}: invalid selective mapping evidence: {evidence}")
     if not fixture and "BEE:VTD:FIXTURE:" in log:
         sys.exit(f"{name}: ordinary image exposed fixture flag")
     if iommu and not wrong_fixture:
