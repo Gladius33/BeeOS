@@ -1,0 +1,5 @@
+# Isolated live DMA denial — G05A.5h
+
+Status: proposed, dependent on PR #39 positive control. After the same device has demonstrably copied 64 bytes with TE off, activate deny-all TE and reset the destination to a distinct sentinel. With an empty fault log, issue the same store using EDU BME only during the command. Require complete command, unchanged entire source and destination pages, exact EDU SID/write/page/context-absent fault and successful W1C clear. Then issue independent load with empty log and require exact read fault, unchanged pages and final empty log. BME is disabled and the entire topology is read back after each transfer. End fixture immediately; no normal boot, assignment, or physical coverage proof.
+
+CI must reject a missing/foreign fault, changed canary, timeout, failed cleanup or wrong device. A valid denied transaction under QEMU does not close P0-DMA: allowed-domain mappings, revocation/reuse, interrupt isolation, peer-to-peer and physical qualification are still required.

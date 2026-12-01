@@ -814,7 +814,7 @@ mod boot {
                         // Exact identity was checked above; the ordinary
                         // firmware gate is NOT satisfied by this lab image.
                         if declared_coverage{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
-                        let Some(_control)=fixture_edu_control(&map,&topology)else{
+                        let Some(control)=fixture_edu_control(&map,&topology)else{
                             line(b"BEE:EDU:CONTROL:REJECT");finish(false);
                         };
                         line(b"BEE:EDU:CONTROL:PASS");
@@ -823,6 +823,10 @@ mod boot {
                         }
                         line(b"BEE:VTD:INVALIDATE:PASS");
                         line(b"BEE:VTD:FIXTURE:TE_PASS");
+                        if !fixture_edu_denials(&map,&topology,&control){
+                            line(b"BEE:EDU:DENIAL:REJECT");finish(false);
+                        }
+                        line(b"BEE:EDU:DENIAL:PASS");
                         // This experiment never enters ordinary boot, never
                         // assigns a device and never claims physical coverage.
                         line(b"BEE:VTD:FIXTURE:COMPLETE");finish(true);
