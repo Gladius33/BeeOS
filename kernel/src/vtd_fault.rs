@@ -48,6 +48,10 @@ fn snapshot(r:&mut impl Registers,enabled:bool)->Result<Option<(usize,u64,u64)>,
     }
     Ok(found)
 }
+/// Read-only diagnostic snapshot; never clears an unexpected record.
+pub(crate) fn diagnostic(r:&mut impl Registers)->Result<Option<(u64,u64)>,Error>{
+    snapshot(r,true).map(|record|record.map(|(_,low,high)|(low,high)))
+}
 pub(crate) fn require_empty(r:&mut impl Registers,enabled:bool)->Result<(),Error>{
     if snapshot(r,enabled)?.is_some(){Err(Error::Foreign)}else{Ok(())}
 }
