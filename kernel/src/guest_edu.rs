@@ -221,14 +221,36 @@ fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         Probe::Table(2),Probe::Table(3),Probe::Table(4)]{
         for (dir,fault_dir) in [(edu::Direction::StoreDestination,vtd_fault::Direction::Write),
             (edu::Direction::LoadSource,vtd_fault::Direction::Read)]{
-            if !fixture_fault_empty(map,true) || !plan.verify(true,read) ||
-                !fixture_edu_run(map,topology,f,FixtureTransfer::Probe(plan,probe,dir)){return false;}
-            let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
-                vtd_fault::take_edu_selective_denial(&mut VtdMmio(va),plan,probe,fault_dir,1_000_000).ok()).flatten();
+            if !fixture_fault_empty(map,true) || !plan.verify(true,read){
+                line(b"BEE:EDU:SELECTIVE_PROBE_PRECHECK_REJECT");return false;}
+            if !fixture_edu_run(map,topology,f,FixtureTransfer::Probe(plan,probe,dir)){
+                line(b"BEE:EDU:SELECTIVE_PROBE_COMMAND_REJECT");return false;}
+            let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+                let mut regs=VtdMmio(va);
+                let result=vtd_fault::take_edu_selective_denial(&mut regs,plan,probe,fault_dir,1_000_000);
+                if let Err(e)=result{
+                    line(match e{
+                        vtd_fault::Error::Profile=>b"BEE:EDU:PROBE_FAULT_PROFILE",
+                        vtd_fault::Error::State=>b"BEE:EDU:PROBE_FAULT_STATE",
+                        vtd_fault::Error::Foreign=>b"BEE:EDU:PROBE_FAULT_FOREIGN",
+                        vtd_fault::Error::Overflow=>b"BEE:EDU:PROBE_FAULT_OVERFLOW",
+                        vtd_fault::Error::Unstable=>b"BEE:EDU:PROBE_FAULT_UNSTABLE",
+                        vtd_fault::Error::Timeout=>b"BEE:EDU:PROBE_FAULT_TIMEOUT",
+                        vtd_fault::Error::Clear=>b"BEE:EDU:PROBE_FAULT_CLEAR",
+                    });
+                    if let Ok(Some((low,high)))=vtd_fault::diagnostic(&mut regs){
+                        vtd_hex(b"BEE:EDU:PROBE_FAULT_LOW=",low);
+                        vtd_hex(b"BEE:EDU:PROBE_FAULT_HIGH=",high);
+                    }
+                }
+                result.ok()
+            }).flatten();
             let Some(fault)=fault else{return false;};
-            if !plan.verify(true,read) || !fixture_fault_empty(map,true) ||
-                !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}) ||
-                !(0..512).all(|i|read(f.source as u64,i)==edu_pattern(i)){return false;}
+            if !plan.verify(true,read){line(b"BEE:EDU:PROBE_TABLE_REJECT");return false;}
+            if !fixture_fault_empty(map,true){line(b"BEE:EDU:PROBE_LOG_REJECT");return false;}
+            if !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}) ||
+                !(0..512).all(|i|read(f.source as u64,i)==edu_pattern(i)){
+                line(b"BEE:EDU:PROBE_CANARY_REJECT");return false;}
             vtd_hex(if fault_dir==vtd_fault::Direction::Write{b"BEE:EDU:SELECTIVE_WRITE_DENIED="}
                 else{b"BEE:EDU:SELECTIVE_READ_DENIED="},fault.address);
         }
