@@ -12,6 +12,10 @@ const EDU_SID:u16=0x20;
 const CONTEXT_ABSENT:u64=2<<32;
 const WRITE_PERMISSION:u64=5<<32;
 const READ_PERMISSION:u64=6<<32;
+// Fixed Q35 legacy fixture: QEMU may serialize PCI_NO_PASID as all
+// ones in the low 16 bits of the invalid PV field (PP remains clear).
+// Do not accept a present PASID, arbitrary PV values or foreign bits.
+const QEMU_NO_PASID_PV:u64=0xffff<<40;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Error{Profile,State,Foreign,Overflow,Unstable,Timeout,Clear}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -77,7 +81,9 @@ fn take_edu_fault(r:&mut impl Registers,page:u64,direction:Direction,reason:u64,
         if let Some((offset,low,high))=snapshot(r,true)?{
             let expected=VALID|reason|u64::from(EDU_SID)|
                 if direction==Direction::Read{READ}else{0};
-            if high!=expected || low!=page{return Err(Error::Foreign);}
+            let exact=high==expected || ((reason==WRITE_PERMISSION || reason==READ_PERMISSION) &&
+                high==expected|QEMU_NO_PASID_PV);
+            if !exact || low!=page{return Err(Error::Foreign);}
             r.write64(offset+8,VALID);
             if require_empty(r,true).is_err(){return Err(Error::Clear);}
             return Ok(Fault{address:page,direction,source:EDU_SID});
@@ -132,10 +138,13 @@ mod tests{
             f.high=VALID|reason|bits|u64::from(EDU_SID);
             assert!(take_edu_selective_denial(&mut f,plan,Probe::Upper,dir,3).is_ok());
             assert_eq!(f.writes,vec![(0x228,VALID)]);
-            for mode in 0..5{
+            let mut f=Fake::new();f.low=IOVA+4096;
+            f.high=VALID|reason|bits|u64::from(EDU_SID)|QEMU_NO_PASID_PV;
+            assert!(take_edu_selective_denial(&mut f,plan,Probe::Upper,dir,3).is_ok());
+            for mode in 0..7{
                 let mut f=Fake::new();f.low=IOVA+4096;f.high=VALID|reason|bits|u64::from(EDU_SID);
                 match mode{0=>f.high=VALID|CONTEXT_ABSENT|bits|u64::from(EDU_SID),
-                    1=>f.high^=READ,2=>f.high^=1,3=>f.low=IOVA,4=>f.fsts|=1,_=>unreachable!()}
+                    1=>f.high^=READ,2=>f.high^=1,3=>f.low=IOVA,4=>f.fsts|=1,5=>f.high|=1<<40,6=>f.high|=1<<61,_=>unreachable!()}
                 assert!(take_edu_selective_denial(&mut f,plan,Probe::Upper,dir,3).is_err());
                 assert!(f.writes.is_empty());
             }
