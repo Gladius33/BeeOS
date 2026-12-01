@@ -16,6 +16,8 @@ mod vtd;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod vtd_root;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod pci;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
@@ -632,6 +634,27 @@ mod boot {
                     line(b"BEE:VTD:CAPS:PASS");
                     if !vtd_install_root(&map){line(b"BEE:VTD:ROOT:REJECT");finish(false);}
                     line(b"BEE:VTD:ROOT:PASS");
+                    // BSP only, before AP startup; configuration address latch
+                    // is restored after the read-only inventory.
+                    let saved:u32;
+                    unsafe{asm!("in eax, dx",in("dx")0xcf8u16,out("eax")saved,options(nostack,preserves_flags));}
+                    let result=pci::scan(|address|{
+                        let value:u32;
+                        unsafe{
+                            asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
+                            asm!("in eax, dx",in("dx")0xcfcu16,out("eax")value,options(nostack,preserves_flags));
+                        }
+                        value
+                    },|f|{
+                        vtd_hex(b"BEE:PCI:BDF_ID=",(u64::from(f.device)<<40)|(u64::from(f.function)<<32)|(u64::from(f.vendor)<<16)|u64::from(f.product));
+                        vtd_hex(b"BEE:PCI:CLASS_CMD=",(u64::from(f.class)<<24)|(u64::from(f.header)<<16)|u64::from(f.command));
+                        true
+                    });
+                    unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
+                    match result{
+                        Ok(n) if n>0=>{vtd_hex(b"BEE:PCI:COUNT=",u64::from(n));line(b"BEE:PCI:INVENTORY:PASS");},
+                        _=>{line(b"BEE:PCI:REJECT");finish(false);}
+                    }
                 },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
             },

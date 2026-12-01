@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G05A.3b.1 (partial)
+- Scan all 256 bus-zero PCI functions via legacy configuration mechanism 1 in the fixed Q35 lab; report identity, class, header and command bits without modifying device configuration. Restore address latch.
+- Five host tests and mandatory guest inventory witness. No bridge traversal, bus-master disable, requester coverage or translation enable. CI pending.
+- G05A.3a merged in PR #22; CI 46535414578 passed.
+
+
 ## Unreleased — G05A.3a (partial)
 - Construct page-aligned pinned legacy VT-d root and context tables: bus 0 present, all contexts and other roots absent. Verify exact bytes; flush caches before publishing the root pointer.
 - Program RTADDR and SRTP in the fixed Q35 laboratory, verify readback and bounded RTPS acknowledgement without setting TE. Reject active or stale status, pin pages on failure, remove the temporary UC MMIO mapping.
