@@ -4,7 +4,7 @@ import sys
 
 CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
          ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35),
-         ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 33), ("bee-dmar-bridge", 33)]
+         ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 35), ("bee-dmar-bridge", 35)]
 
 def run_case(name, expected):
     cpus = {"bee-smp2": "2", "bee-smp4": "4", "bee-smp-timeout": "4"}.get(name, "1")
@@ -33,10 +33,27 @@ def run_case(name, expected):
         markers.append("BEE:MMAP:REJECT")
         if any(m in log for m in ("BEE:MMAP:PASS","BEE:DMAR:ABSENT","BEE:DMAR:INVENTORY:PASS","BEE:VTD:CAPS:PASS","BEE:VTD:ROOT:PASS","BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
+    elif iommu:
+        # QEMU emits explicit PCI scopes, not INCLUDE_PCI_ALL. Prove the
+        # strict coverage gate stops execution after the full PCI checks.
+        markers.extend(["BEE:MMAP:PASS", "BEE:DMAR:INVENTORY:PASS",
+                        "BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS",
+                        "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS",
+                        "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS",
+                        "BEE:DMAR:DECLARED_COVERAGE:REJECT"])
+        forbidden = ("BEE:MMAP:REJECT", "BEE:DMAR:ABSENT", "BEE:DMAR:REJECT",
+                     "BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT",
+                     "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT",
+                     "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:DMAR:COVERAGE:UNPROVEN",
+                     "BEE:VTD:TE:PASS", "BEE:DMA:ASSIGNMENT:DISABLED",
+                     "BEE:FRAMES:PASS", "BEE:IRQ:PASS", "BEE:IPC:SCHED:PASS",
+                     "BEE:RING3:PASS", "BEE:DOMAINS:PASS", "BEE:LIFECYCLE:PASS",
+                     "BEE:PREEMPT:PASS", "BEE:FXCAP:PASS", "BEE:BOOT:PASS")
+        if any(m in log for m in forbidden):
+            sys.exit(f"{name}: coverage refusal did not stop safely")
     else:
         markers.extend(["BEE:MMAP:PASS",
-                        "BEE:DMAR:INVENTORY:PASS" if iommu else "BEE:DMAR:ABSENT",
-                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS", "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:DMAR:COVERAGE:UNPROVEN"] if iommu else []),
+                        "BEE:DMAR:ABSENT",
                         "BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
         if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT", "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT", "BEE:DMAR:DECLARED_COVERAGE:REJECT")) or (not iommu and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
             sys.exit(f"{name}: unexpected VT-d capability result")
