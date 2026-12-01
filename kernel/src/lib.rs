@@ -678,7 +678,7 @@ mod boot {
                         },
                         Err(_)=>line(b"BEE:DMAR:DIRECT_UNSUPPORTED"),
                     }
-                    match dmar::audit_topology(&mut firmware_read,addr,n,&topology){
+                    let declared_coverage=match dmar::audit_topology(&mut firmware_read,addr,n,&topology){
                         Ok(a)=>{
                             vtd_hex(b"BEE:DMAR:PATH_MATCH=",a.matched as u64);
                             vtd_hex(b"BEE:DMAR:PATH_MISSING=",a.missing as u64);
@@ -686,9 +686,10 @@ mod boot {
                             vtd_hex(b"BEE:DMAR:INTERRUPT_SCOPES=",a.interrupt as u64);
                             vtd_hex(b"BEE:DMAR:UNLISTED=",a.observed_unlisted as u64);
                             line(b"BEE:DMAR:PATH_AUDIT:PASS");
+                            dmar::declared_requester_gate(&a,topology.count).is_ok()
                         },
-                        Err(_)=>line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED"),
-                    }
+                        Err(_)=>{line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED");false},
+                    };
                     // BSP-only lab profile; no device assignment or translation.
                     // Disable observed functions using command-width I/O, preserving Status.
                     let mut disabled=0u64;
@@ -726,6 +727,8 @@ mod boot {
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
+                    if !declared_coverage{line(b"BEE:DMAR:DECLARED_COVERAGE:REJECT");finish(false);}
+                    line(b"BEE:DMAR:DECLARED_COVERAGE:PASS");
                     line(b"BEE:DMAR:COVERAGE:UNPROVEN");
                 },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
