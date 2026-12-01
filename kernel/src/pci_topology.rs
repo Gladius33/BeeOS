@@ -460,3 +460,43 @@ mod alias_claim_tests {
         assert_eq!(check_requester_claims(&[0], &[c(0,1,1);257]), Err(AliasError::Capacity));
     }
 }
+
+// Independently established group membership must be checked as well as SID
+// coverage. A proposed assignment must not invent a separate group for an
+// alias. The evidence still needs authenticated, complete routing provenance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct RequesterEvidence { pub sid: u16, pub group: u16 }
+
+#[allow(dead_code)]
+pub(crate) fn check_routing_evidence(
+    observed: &[RequesterEvidence], claims: &[RequesterClaim],
+) -> Result<(), AliasError> {
+    if observed.len() > 256 || claims.len() > 256 { return Err(AliasError::Capacity); }
+    let mut ids = [0u16; 256];
+    for (i, entry) in observed.iter().enumerate() {
+        if entry.group == 0 { return Err(AliasError::Invalid); }
+        ids[i] = entry.sid;
+        let claim = claims.iter().find(|c| c.sid == entry.sid)
+            .ok_or(AliasError::Coverage)?;
+        if claim.group != entry.group { return Err(AliasError::Conflict); }
+    }
+    check_requester_claims(&ids[..observed.len()], claims)
+}
+
+#[cfg(test)]
+mod routing_evidence_tests {
+    use super::*;
+    #[test]
+    fn assignment_cannot_split_a_measured_group() {
+        let observed = [RequesterEvidence {sid: 0x20, group: 1},
+                        RequesterEvidence {sid: 0x21, group: 1}];
+        let first = RequesterClaim {sid: 0x20, group: 1, domain: 1};
+        let second = RequesterClaim {sid: 0x21, group: 2, domain: 2};
+        assert_eq!(check_routing_evidence(&observed, &[first, second]), Err(AliasError::Conflict));
+        let same_group = RequesterClaim {group: 1, ..second};
+        assert_eq!(check_routing_evidence(&observed, &[first, same_group]), Err(AliasError::Conflict));
+        let safe = RequesterClaim {domain: 1, ..same_group};
+        assert_eq!(check_routing_evidence(&observed, &[first, safe]), Ok(()));
+    }
+}
