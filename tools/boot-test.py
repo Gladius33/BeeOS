@@ -47,7 +47,7 @@ def run_case(name, expected):
         if name == "bee-vtd-dual-lab":
             markers.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
                             "BEE:PCI:BME_RECHECK:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:INVALIDATE:PASS",
-                            "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
+                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:COMPLETE"])
             forbidden.append("BEE:VTD:DUAL:REJECT")
             ids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:PCI:BDF_ID=")]
             if len(ids)!=7 or ids.count(0x0400123411e8)!=1 or ids.count(0x0500123411e8)!=1:
@@ -55,10 +55,21 @@ def run_case(name, expected):
             values = {k: [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:VTD:DUAL:CONTROL_{k}=")] for k in ("SID","BAR","BYTES")}
             if values["SID"]!=[0x20,0x28] or values["BYTES"]!=[64,64] or len(values["BAR"])!=2 or len(set(values["BAR"]))!=2 or any(p&0xfffff or not 0xc0000000<=p<=0xfeb00000 for p in values["BAR"]):
                 sys.exit(f"{name}: dual positive-control evidence invalid: {values}")
+            for d in ("WRITE","READ"):
+                sids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:VTD:DUAL:{d}_DENIED_SID=")]
+                if sids!=[0x20,0x28]:
+                    sys.exit(f"{name}: wrong {d} denial SID evidence: {sids}")
+            iovas = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DUAL:DENIED_IOVA=")]
+            if iovas!=[0x400000]*4:
+                sys.exit(f"{name}: wrong denial IOVAs: {iovas}")
+            drain = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DRAIN_REQUESTS=")]
+            cap = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:CAP=")]
+            if len(drain)!=1 or len(cap)!=1 or drain[0] != (((cap[0]>>55)&1)|(((cap[0]>>54)&1)<<1)):
+                sys.exit(f"{name}: invalid dual drain witness")
         else:
             markers.append("BEE:VTD:DUAL:REJECT")
             forbidden.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
-                              "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
+                              "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:COMPLETE"])
         if any(m in log for m in forbidden) or r.returncode != expected or any(log.splitlines().count(m)!=1 for m in markers) or [log.index(m) for m in markers]!=sorted(log.index(m) for m in markers):
             sys.exit(f"{name}: dual fixture contract failed, exit={r.returncode}")
         print(f"{name}: PASS (exit {r.returncode})")

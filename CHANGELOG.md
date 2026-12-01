@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.6c.6
+- PR #52 dual positive controls merged, CI 46650537565 passed (127 host tests and two real emulated 64-byte round trips). PR #53 exact dual fault identity model merged, CI 46650664837 passed (127 host tests on its branch).
+- Proposed dual deny-all TE and four exact requester-specific faults, full table/canary readback and BME cleanup. CI pending; no active selective domains, physical qualification or P0 closure.
+
 ## Unreleased — G05A.6c
 - PR #49 dual-domain model merged, CI 46634907772 passed (123 host tests). PR #50 immutable dual inventory fixture merged, CI 46649805356 passed (124 host tests and 17 QEMU cases, including missing second EDU and ordinary refusal). PR #51 dual BAR guard merged, CI 46649900386 passed (125 host tests). No two active domains yet.
 - Proposed dual positive controls before TE, two distinct buffer pairs and complete canary checks, exact BME cleanup and BAR rechecks. CI pending; no P0 closure.
