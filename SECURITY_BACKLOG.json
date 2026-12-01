@@ -118,7 +118,9 @@
         "G05A.5a–f PRs #32–38 merged; #36 live fixture TE CI 46627718364 passed; #35 EDU command protocol CI 46628521786 passed; #37 fault witness CI 46627974579 passed; #38 PCI guard CI 46628460735 passed.",
         "G05A.5g proposed: actual positive EDU DMA control before TE with pinned pages, BME cleanup, empty fault log and verified bytes. CI pending. Denial and revocation tests remain mandatory.",
         "G05A.6b proposed: fixed one-page RW mapping in existing isolated fixture, active global invalidation, positive IOVA round trip and static unpublication; CI pending. No adjacent-page or second requester negative witness, transaction drain/reuse or physical qualification. P0 remains open.",
-        "G05A.6b.1 merged 781e97a, CI 46631856236 passed (114 host tests); G05A.6b.2 merged 61b58ce, CI 46632082869 passed (114 host tests and selective 64-byte QEMU IOVA round trip). G05A.6b.3 proposed: exact live permission-denial probes for neighboring IOVAs and table-address IOVAs; CI pending. No P0 closure."
+        "G05A.6b.1 merged 781e97a, CI 46631856236 passed (114 host tests); G05A.6b.2 merged 61b58ce, CI 46632082869 passed (114 host tests and selective 64-byte QEMU IOVA round trip). G05A.6b.3 proposed: exact live permission-denial probes for neighboring IOVAs and table-address IOVAs; CI pending. No P0 closure.",
+        "G05A.6b.3 merged ebdca1c; CI 46633255972 passed: 116 host tests and 14 QEMU selective permission faults (two neighboring IOVAs, five table addresses as IOVAs), tables and canaries unchanged. G05A.6b.4 merged f901df4; CI 46633266108 and 46633808530 passed on identical tree, 117 host tests and exact read/write absent-context faults after reissuing the just-revoked IOVA. All pages pinned, no allocator reuse. Remaining P0 obligations unchanged.",
+        "G05A.6b.5 merged 717d063; CI 46634308236 passed (119 host tests and QEMU RO/WO positive/negative matrix). Warm write integrity checked separately; no new FRCD record observed for that warm access, exact cold permission faults mandatory and passed. No warm read witness, second requester, concurrent reuse or physical qualification; P0 open."
       ]
     },
     {

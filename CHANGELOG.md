@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — G05A.6b.5 verified laboratory permissions
+- PR #47 merged 717d063: CI 46634308236 passed, 119 host tests and QEMU read-only positive load/denied write, write-only positive store/denied read, exact cold permission faults, warm write integrity and acknowledged final unpublication. A warm denied write produced no new FRCD record in this QEMU run; the cold fault witness remains mandatory. No warm read isolation claim, physical qualification, allocator reuse or P0 closure.
+
+## Unreleased — G05A.6b.4 verified laboratory evidence
+- PR #45 merged ebdca1c: CI 46633255972 passed, 116 host tests, 14 exact read/write permission denials for adjacent IOVAs and five table-address IOVAs with unchanged full table and data canaries.
+- PR #46 merged f901df4: CI 46633266108 and reconciled CI 46633808530 passed; 117 host tests on the identical experimental tree, fresh positive round trip immediately before context removal, then exact absent-context faults on both directions of the old IOVA after acknowledged invalidation. Static laboratory pages remain pinned, no allocator reuse.
+- QEMU no-PASID fault encoding: selective permission faults can contain the observed 0xffff invalid PV field; accept only the two exact documented encodings with all other bits verified. No physical qualification or P0 closure. Granular rights, other requesters, actual drain/reuse under concurrency and physical qualification remain open.
+
 ## Unreleased — G05A.6b.3
 - PR #43 and #44 merged: 114 host tests, positive selective 64-byte IOVA round trip and terminal unpublication passed in QEMU CI 46632082869.
 - Proposed 14 live selective read/write probes: two neighboring IOVAs and five table addresses used as IOVAs, exact EDU SID/permission fault and unchanged full tables/canaries after each. CI pending. No second-requester experiment, granular permission matrix, dynamic reuse or physical qualification.
