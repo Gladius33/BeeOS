@@ -51,7 +51,7 @@ def run_case(name, expected):
                         "BEE:DMAR:PATH_AUDIT:PASS", "BEE:VTD:FIXTURE:IDENTITY_PASS",
                         "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:EDU:CONTROL:PASS",
                         "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:FIXTURE:TE_PASS",
-                        "BEE:EDU:WRITE_DENIED", "BEE:EDU:READ_DENIED", "BEE:EDU:DENIAL:PASS", "BEE:EDU:SELECTIVE:PASS",
+                        "BEE:EDU:WRITE_DENIED", "BEE:EDU:READ_DENIED", "BEE:EDU:DENIAL:PASS", "BEE:EDU:SELECTIVE_DENIALS:PASS", "BEE:EDU:SELECTIVE:PASS",
                         "BEE:VTD:FIXTURE:COMPLETE"])
         forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:EDU:CONTROL:REJECT", "BEE:EDU:DENIAL:REJECT", "BEE:EDU:SELECTIVE:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
                      "BEE:DMAR:DECLARED_COVERAGE:REJECT", "BEE:VTD:TE:PASS",
@@ -125,6 +125,9 @@ def run_case(name, expected):
         evidence = {k: [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:EDU:SELECTIVE_{k}=")] for k in ("IOVA","PA","BYTES")}
         if evidence != {"IOVA":[0x400000],"PA":[pages[0]],"BYTES":[64]}:
             sys.exit(f"{name}: invalid selective mapping evidence: {evidence}")
+        probes = [[int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:EDU:SELECTIVE_{d}_DENIED=")] for d in ("WRITE","READ")]
+        if probes[0]!=probes[1] or len(probes[0])!=7 or len(set(probes[0]))!=7 or probes[0][:2]!=[0x3ff000,0x401000] or any(p&4095 or not 0x100000<=p<0x200000 or p in pages for p in probes[0][2:]):
+            sys.exit(f"{name}: invalid selective denial evidence: {probes}")
     if not fixture and "BEE:VTD:FIXTURE:" in log:
         sys.exit(f"{name}: ordinary image exposed fixture flag")
     if iommu and not wrong_fixture:
