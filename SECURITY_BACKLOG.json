@@ -98,7 +98,9 @@
         "G05A.3a proposed: pinned root/context pages with all device contexts absent, actual RTADDR/SRTP/RTPS witness, translation deliberately disabled; timeout leaves pages pinned. No requester coverage, DMA denial, independent M or P0 closure. CI pending.",
         "G05A.3a merged f2b6ae9; PR CI 46535414578 succeeded. G05A.3b.1 proposed: bounded read-only bus-zero PCI inventory and command-bit observation; no bus-master disable, bridge traversal, requester coverage or P0 closure. CI pending.",
         "G05A.3b.1 merged cb72115; PR CI 46572818306 passed.",
-        "G05A.3b.2a proposed: diagnostic direct endpoint scope correlation; unsupported bridge paths and duplicate endpoints rejected by diagnostic parser; no coverage or authorization claim; translation disabled; CI pending."
+        "G05A.3b.2a proposed: diagnostic direct endpoint scope correlation; unsupported bridge paths and duplicate endpoints rejected by diagnostic parser; no coverage or authorization claim; translation disabled; CI pending.",
+        "G05A.3b.2a merged 4fbb2d9; PR CI 46587373013 passed.",
+        "G05A.3b.2b proposed: bounded PCI bridge traversal, explicit endpoint/subtree path resolution, duplicate and missing-scope diagnostics, real downstream PCI guest witness; CI pending. No ACS/ARI/alias or requester coverage proof, no bus master control, no translation enable or P0 closure."
       ]
     },
     {
