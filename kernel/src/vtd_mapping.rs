@@ -24,6 +24,12 @@ impl Plan{
         }
         Ok(Self{pages,rights})
     }
+    /// A new static plan for the same pinned pages. Caller must verify
+    /// absent context and acknowledged invalidation before editing a leaf.
+    pub(crate) fn with_rights(self,rights:Rights)->Self{Self{rights,..self}}
+    pub(crate) fn permits(self,write:bool)->bool{
+        self.rights.bits()&if write{2}else{1}!=0
+    }
     /// Only the two adjacent IOVAs and the five pinned table addresses.
     /// No arbitrary caller-controlled DMA address is accepted.
     pub(crate) fn probe_iova(&self,probe:Probe)->Option<u64>{
@@ -70,6 +76,18 @@ mod tests{
             }
             assert_eq!((0..512).filter(|&i|p.word(1,i,false)!=Some(0)).count(),0);
             assert!(p.word(5,0,true).is_none());
+        }
+    }
+    #[test]fn permission_matrix_preserves_all_other_table_words(){
+        let rw=Plan::new(pages(),Rights::ReadWrite,2,39,256).unwrap();
+        for (rights,read,write) in [(Rights::Read,true,false),(Rights::Write,false,true),
+            (Rights::ReadWrite,true,true)]{
+            let p=rw.with_rights(rights);
+            assert_eq!(p.permits(false),read);assert_eq!(p.permits(true),write);
+            for t in 0..5{for i in 0..512{
+                if (t,i)==(4,0){assert_eq!(p.word(t,i,true),Some(pages()[5]|rights.bits()));}
+                else{assert_eq!(p.word(t,i,true),rw.word(t,i,true));}
+            }}
         }
     }
     #[test]fn probe_addresses_are_bounded_and_never_granted(){
