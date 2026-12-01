@@ -146,6 +146,64 @@ pub(crate) fn direct_endpoints(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u3
     }
     Ok(endpoints)
 }
+/// Resolve explicit scope paths against an observed, bounded PCI topology.
+    /// This returns diagnostic membership only; a matching BDF is not proof
+    /// of effective DMA coverage (requester aliases, ACS, platform exceptions).
+    #[derive(Debug,PartialEq,Eq)]
+    pub(crate) struct ScopeAudit {
+        pub matched:usize,pub missing:usize,pub interrupt:usize,pub subtrees:usize,
+        pub observed_unlisted:usize,pub include_all:bool,
+    }
+    pub(crate) fn audit_topology(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u32,
+        topology:&crate::pci_topology::Topology)->Result<ScopeAudit>{
+        let inv=parse(r,a,n)?;
+        if inv.units.iter().flatten().count()!=1 || inv.reserved.iter().any(Option::is_some)
+            || inv.units[0].unwrap().segment!=0{return Err(Error::Unsupported);}
+        let mut audit=ScopeAudit{matched:0,missing:0,interrupt:0,subtrees:0,
+            observed_unlisted:0,include_all:inv.units[0].unwrap().include_all};
+        let mut listed=[false;128];let mut off=48;
+        while off<n {
+            let p=a+u64::from(off);let tag=read::<4>(r,p)?;
+            let len=u32::from(u16at(&tag,2));
+            if u16at(&tag,0)!=0 || len<16 || len>n-off{return Err(Error::Format);}
+            let mut pos=16;
+            while pos<len {
+                if len-pos<8{return Err(Error::Format);}
+                let h=read::<6>(r,p+u64::from(pos))?;
+                let size=u32::from(h[1]);
+                if size<8 || size>len-pos || (size-6)%2!=0{return Err(Error::Format);}
+                if matches!(h[0],3|4){audit.interrupt+=1;pos+=size;continue;}
+                if !matches!(h[0],1|2){return Err(Error::Unsupported);}
+                let depth=((size-6)/2) as usize;
+                if depth>16{return Err(Error::Capacity);}
+                let mut path=[(0,0);16];
+                for (i,pair) in path[..depth].iter_mut().enumerate(){
+                    let v=read::<2>(r,p+u64::from(pos)+6+2*i as u64)?;
+                    *pair=(v[0],v[1]);
+                }
+                let index=match topology.resolve(h[5],&path[..depth]){
+                    Ok(i)=>i,
+                    Err(crate::pci_topology::Error::Missing)=>{audit.missing+=1;pos+=size;continue;},
+                    Err(_)=>return Err(Error::Format),
+                };
+                let node=topology.nodes[index].unwrap();
+                if (h[0]==2)!=node.bridge.is_some(){return Err(Error::Format);}
+                if h[0]==2{audit.subtrees+=1;}
+                // Count a scoped bridge and observed descendants as diagnostic
+                // membership only; reject overlapping explicit declarations.
+                for (i,seen) in listed.iter_mut().enumerate().take(topology.count){
+                    if i==index || (h[0]==2 && topology.descendant(i,node.bdf)){
+                        if *seen{return Err(Error::Duplicate);}
+                        *seen=true;audit.matched+=1;
+                    }
+                }
+                pos+=size;
+            }
+            off+=len;
+        }
+        audit.observed_unlisted=topology.count-audit.matched;
+        Ok(audit)
+    }
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +279,33 @@ mod tests {
         let mut d=scoped([1,8,0,0,0,0,1,0]);d[2]=32;
         d.extend_from_slice(&[1,8,0,0,0,0,1,0]);
         assert_eq!(endpoints(&table(&[d])),Err(Error::Duplicate));
+    }
+    fn topology_fixture(a:u32)->u32{
+        let b=(a>>16) as u8;let d=((a>>11)&31) as u8;
+        if (a>>8)&7!=0{return u32::MAX;}
+        let bridge=(b,d)==(0,1);
+        if !bridge && (b,d)!=(2,4){return u32::MAX;}
+        match a&255{0=>0x12348086,4=>0,8=>if bridge{0x06040000}else{0x02000000},
+            12=>if bridge{0x10000}else{0},0x18=>0x00020200,_=>panic!()}
+    }
+    fn audit(scopes:&[u8])->Result<ScopeAudit>{
+        let mut d=drhd(0xfed90000,0);d.extend_from_slice(scopes);
+        let len=d.len() as u16;d[2..4].copy_from_slice(&len.to_le_bytes());
+        let b=table(&[d]);let t=crate::pci_topology::Topology::scan(topology_fixture).unwrap();
+        audit_topology(&mut |a,o:&mut[u8]|match b.get(a as usize..a as usize+o.len()){
+            Some(s)=>{o.copy_from_slice(s);true},None=>false},0,b.len() as u32,&t)
+    }
+    #[test]fn nested_scope_and_subtree(){
+        let a=audit(&[1,10,0,0,0,0,1,0,4,0]).unwrap();
+        assert_eq!((a.matched,a.missing,a.observed_unlisted),(1,0,1));
+        let a=audit(&[2,8,0,0,0,0,1,0]).unwrap();
+        assert_eq!((a.matched,a.subtrees,a.observed_unlisted),(2,1,0));
+    }
+    #[test]fn topology_scope_missing_and_overlap(){
+        let a=audit(&[1,8,0,0,0,0,7,0,3,8,0,0,1,0,31,0]).unwrap();
+        assert_eq!((a.matched,a.missing,a.interrupt),(0,1,1));
+        assert_eq!(audit(&[2,8,0,0,0,0,1,0,1,10,0,0,0,0,1,0,4,0]),Err(Error::Duplicate));
+        assert_eq!(audit(&[1,8,0,0,0,0,1,0]),Err(Error::Format));
     }
     #[test] fn unreadable_and_overflow(){
         assert_eq!(parse(&mut |_,_|false,0,48),Err(Error::Io));
