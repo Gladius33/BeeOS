@@ -507,9 +507,9 @@ mod boot {
         vtd_hex(b"BEE:VTD:ROOT_PA=",rp);
         protections_ok()
     }
-    // Real Q35 register invalidation witness, still with TE off. The
-    // firmware coverage gate remains mandatory for any later activation.
-    fn vtd_invalidate_root(map:&memory::MemoryMap<'_>)->bool {
+    // Fixed Q35 laboratory, before AP startup. The firmware coverage gate
+    // is mandatory for TE; a rejected profile may only invalidate with TE off.
+    fn vtd_apply_root(map:&memory::MemoryMap<'_>,declared_coverage:bool)->bool {
         let root=core::ptr::addr_of_mut!(VTD_ROOT).cast::<u64>();
         let context=core::ptr::addr_of_mut!(VTD_CONTEXT).cast::<u64>();
         let rp=root as u64;let cp=context as u64;
@@ -533,7 +533,12 @@ mod boot {
             asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));
             core::ptr::write_volatile(pte,vtd::LAB_BASE|3|8|16|(1u64<<63));
             asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
-            let result=vtd_root::invalidate_global(&mut VtdMmio(va),rp,1_000_000);
+            let result=if declared_coverage{
+                vtd_root::activate_deny_all(&mut VtdMmio(va),rp,1_000_000,true,||verify())
+            }else{
+                vtd_root::invalidate_global(&mut VtdMmio(va),rp,1_000_000)
+                    .map_err(vtd_root::ActivationError::Invalidate)
+            };
             core::ptr::write_volatile(pte,0);
             asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
             if core::ptr::read_volatile(pte)!=0 || !verify(){return false;}
@@ -547,11 +552,15 @@ mod boot {
             },
             Err(e)=>{
                 line(match e{
-                    vtd_root::InvalidateError::Profile=>b"BEE:VTD:INVALIDATE_PROFILE",
-                    vtd_root::InvalidateError::State=>b"BEE:VTD:INVALIDATE_STATE",
-                    vtd_root::InvalidateError::Busy=>b"BEE:VTD:INVALIDATE_BUSY",
-                    vtd_root::InvalidateError::Timeout=>b"BEE:VTD:INVALIDATE_TIMEOUT",
-                    vtd_root::InvalidateError::Granularity=>b"BEE:VTD:INVALIDATE_GRANULARITY",
+                    vtd_root::ActivationError::Invalidate(vtd_root::InvalidateError::Profile)=>b"BEE:VTD:INVALIDATE_PROFILE",
+                    vtd_root::ActivationError::Invalidate(vtd_root::InvalidateError::State)=>b"BEE:VTD:INVALIDATE_STATE",
+                    vtd_root::ActivationError::Invalidate(vtd_root::InvalidateError::Busy)=>b"BEE:VTD:INVALIDATE_BUSY",
+                    vtd_root::ActivationError::Invalidate(vtd_root::InvalidateError::Timeout)=>b"BEE:VTD:INVALIDATE_TIMEOUT",
+                    vtd_root::ActivationError::Invalidate(vtd_root::InvalidateError::Granularity)=>b"BEE:VTD:INVALIDATE_GRANULARITY",
+                    vtd_root::ActivationError::Coverage=>b"BEE:VTD:TE_COVERAGE",
+                    vtd_root::ActivationError::Tables=>b"BEE:VTD:TE_TABLES",
+                    vtd_root::ActivationError::State=>b"BEE:VTD:TE_STATE",
+                    vtd_root::ActivationError::Timeout=>b"BEE:VTD:TE_TIMEOUT",
                 });
                 false
             }
@@ -777,10 +786,14 @@ mod boot {
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
-                    if !vtd_invalidate_root(&map){line(b"BEE:VTD:INVALIDATE:REJECT");finish(false);}
+                    if !vtd_apply_root(&map,declared_coverage){
+                        line(if declared_coverage{b"BEE:VTD:TE:REJECT"}else{b"BEE:VTD:INVALIDATE:REJECT"});
+                        finish(false);
+                    }
                     line(b"BEE:VTD:INVALIDATE:PASS");
                     if !declared_coverage{line(b"BEE:DMAR:DECLARED_COVERAGE:REJECT");finish(false);}
                     line(b"BEE:DMAR:DECLARED_COVERAGE:PASS");
+                    line(b"BEE:VTD:TE:PASS");
                     line(b"BEE:DMAR:COVERAGE:UNPROVEN");
                 },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.4d
+- Wire deny-all TE activation into the fixed Q35 guest path only after the strict declared firmware coverage gate. Recheck pinned tables and root/status, remove the private UC MMIO mapping and fail closed on uncertainty. Existing explicit-scope QEMU profiles still invalidate with TE off and stop at coverage refusal. Positive guest activation remains untested. CI pending.
+- PR #30 host protocol and PR #31 live invalidation merged with successful CI. No device assignment or P0 closure.
+
 ## Unreleased — G05A.4c
 - Execute bounded global context and IOTLB invalidation against the real emulated VT-d registers while translation remains disabled; verify pinned deny-all tables and remove the private UC MMIO mapping. Both Q35 refusal cases now require the invalidation witness and drain flags consistent with CAP. CI pending.
 - PR #28 merged after validating exact coverage refusal in QEMU; PR #29 merged after successful host and guest checks. Neither closes P0-DMA.
