@@ -823,11 +823,16 @@ mod boot {
                             line(b"BEE:VTD:DUAL:REJECT");finish(false);
                         }
                         line(b"BEE:VTD:DUAL:CONTROL_PASS");
-                        if !vtd_apply_root(&map,false){
+                        if !vtd_apply_root(&map,true){
                             line(b"BEE:VTD:DUAL:REJECT");finish(false);
                         }
                         line(b"BEE:VTD:INVALIDATE:PASS");
-                        line(b"BEE:VTD:DUAL:INVENTORY_COMPLETE");finish(true);
+                        line(b"BEE:VTD:DUAL:TE_PASS");
+                        if !fixture_dual_denials(&map,&topology){
+                            line(b"BEE:VTD:DUAL:REJECT");finish(false);
+                        }
+                        line(b"BEE:VTD:DUAL:DENY_ALL_PASS");
+                        line(b"BEE:VTD:DUAL:COMPLETE");finish(true);
                     }
                     if fixture==1{
                         // Exact identity was checked above; the ordinary
