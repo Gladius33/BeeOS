@@ -552,6 +552,7 @@ fn dual_selected_canaries(p:[u64;4],states:[u8;2])->bool{
         dual_read(p[2*d],i)==dual_pattern(d,i) &&
         dual_read(p[2*d+1],i)==match states[d]{
             0=>EDU_SENTINEL,
+            7=>0,
             1|3|5=>dual_selected_pattern(d,i,(states[d]-1)/2),
             2|4|6 if i<8=>dual_selected_pattern(d,i,(states[d]-2)/2),
             2|4|6=>EDU_SENTINEL,
@@ -646,7 +647,54 @@ fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Top
     states[1]=0;
     if !dual_revoked_probe(map,topology,bars,&plan,0,1,&states){return false;}
     line(b"BEE:VTD:DUAL:INDEPENDENT_REVOKE_PASS");
-    // All pages remain pinned. No allocator reuse or concurrent traffic.
+    // Static reassignment only: all pages are permanently pinned. Require
+    // both supported drain requests, acknowledged context removal, idle
+    // devices (verified in the completed transfers) and BME clear.
+    if !plan.verify(0,dual_read) || !dual_selected_canaries(p,states) ||
+        !fixture_fault_empty(map,true) ||
+        fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))!=Ok(bars){return false;}
+    if fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+        use vtd_root::Registers;
+        let mut r=VtdMmio(va);
+        r.read32(0x1c)==3<<30 && r.read64(0x20)==pages[0] &&
+            r.read64(8)&(3<<54)==3<<54 &&
+            vtd_root::invalidate_active_lab(&mut r,pages[0],1_000_000)
+                .is_ok_and(|w|w.read_drain_requested && w.write_drain_requested)
+    })!=Some(true){return false;}
+    // Scrub every word, flush and independently read back before publication.
+    for i in 0..512{dual_write(p[1],i,0);}
+    unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+    states[0]=7;
+    if !dual_selected_canaries(p,states) || !plan.verify(0,dual_read) ||
+        !fixture_fault_empty(map,true){return false;}
+    line(b"BEE:VTD:DUAL:REUSE_SCRUB_PASS");
+    if !dual_transition(map,topology,bars,&plan,0,1) ||
+        !dual_selected_roundtrip(map,topology,bars,&plan,1,0,2,&mut states){
+        return false;
+    }
+    vtd_hex(b"BEE:VTD:DUAL:REASSIGNED_PA=",p[1]);
+    line(b"BEE:VTD:DUAL:REASSIGN_PASS");
+    if !dual_transition(map,topology,bars,&plan,1,0){return false;}
+    for i in 0..512{dual_write(p[1],i,0);}
+    unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+    states[0]=7;
+    // The just-reassigned IOVA must fault again in both directions.
+    for (dir,fault_dir) in [(edu::Direction::StoreDestination,vtd_fault::Direction::Write),
+        (edu::Direction::LoadSource,vtd_fault::Direction::Read)]{
+        if !plan.verify(0,dual_read) || !dual_selected_canaries(p,states) ||
+            !fixture_fault_empty(map,true) ||
+            !fixture_dual_run(map,topology,bars,0,|dev|edu::transfer_selective(dev,dir,EDU_BUDGET).is_ok()){
+            return false;
+        }
+        let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+            vtd_fault::take_dual_unmapped(&mut VtdMmio(va),vtd_fault::DualRequester::A,
+                fault_dir,1_000_000).ok()).flatten();
+        if fault.is_none() || !plan.verify(0,dual_read) || !dual_selected_canaries(p,states) ||
+            !fixture_fault_empty(map,true){return false;}
+        vtd_hex(if fault_dir==vtd_fault::Direction::Write{b"BEE:VTD:DUAL:REUSE_WRITE_DENIED="}
+            else{b"BEE:VTD:DUAL:REUSE_READ_DENIED="},vtd_mapping::IOVA);
+    }
+    line(b"BEE:VTD:DUAL:REUSE_REVOKE_PASS");
     plan.verify(0,dual_read) && dual_selected_canaries(p,states)
 }
 fn dual_revoked_probe(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,

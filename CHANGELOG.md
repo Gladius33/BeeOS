@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — G05A.6c.11
+- PR #61 merged 3e0587b, final CI 46654801075 passed. Proposed scrub, verified zero readback and static reassignment of the same pinned A frame after acknowledged revocation and drain requests, fresh challenge, then final revoke and exact old-IOVA denial. CI pending. No allocator reuse, arbitrary endpoint drain or physical qualification.
+
 ## Unreleased — G05A.6c.10
 - PR #56 merged 914d482: CI 46653620657 passed (131 host tests and two active distinct domains sharing one IOVA, backed by distinct pinned physical pages; sequential 64-byte round trips and terminal unpublication).
 - PR #57 CI 46653805787 passed (133 host tests and four exact cross-domain peer physical-address IOVA permission denials), merged by #59 (8046195), CI 46654237024 passed after squash-history divergence.
