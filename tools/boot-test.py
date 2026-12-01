@@ -4,18 +4,22 @@ import sys
 
 CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
          ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35),
-         ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 33)]
+         ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 33), ("bee-dmar-bridge", 33)]
 
 def run_case(name, expected):
     cpus = {"bee-smp2": "2", "bee-smp4": "4", "bee-smp-timeout": "4"}.get(name, "1")
-    machine = "q35,accel=tcg" if name == "bee-dmar" else "pc,accel=tcg"
+    iommu = name in ("bee-dmar", "bee-dmar-bridge")
+    machine = "q35,accel=tcg" if iommu else "pc,accel=tcg"
     cmd = ["qemu-system-x86_64", "-machine", machine, "-cpu", "qemu64,+nx",
            "-m", "128M", "-smp", cpus, "-display", "none", "-monitor", "none",
            "-serial", "stdio", "-no-reboot", "-no-shutdown", "-nic", "none",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel",
-           f"build/{'bee' if name == 'bee-dmar' else name}.bin"]
-    if name == "bee-dmar":
+           f"build/{'bee' if iommu else name}.bin"]
+    if iommu:
         cmd.extend(["-device", "intel-iommu"])
+    if name == "bee-dmar-bridge":
+        cmd.extend(["-device", "pcie-root-port,id=rp1,bus=pcie.0,addr=0x5",
+                    "-device", "pci-testdev,bus=rp1"])
     try:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            timeout=30, check=False)
@@ -31,13 +35,13 @@ def run_case(name, expected):
             sys.exit(f"{name}: malformed map accepted")
     else:
         markers.extend(["BEE:MMAP:PASS",
-                        "BEE:DMAR:INVENTORY:PASS" if name == "bee-dmar" else "BEE:DMAR:ABSENT",
-                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:INVENTORY:PASS", "BEE:DMAR:COVERAGE:UNPROVEN"] if name == "bee-dmar" else []),
+                        "BEE:DMAR:INVENTORY:PASS" if iommu else "BEE:DMAR:ABSENT",
+                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS", "BEE:DMAR:COVERAGE:UNPROVEN"] if iommu else []),
                         "BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
-        if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT")) or (name != "bee-dmar" and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
+        if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT")) or (not iommu and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
             sys.exit(f"{name}: unexpected VT-d capability result")
         if any(m in log for m in ("BEE:DMAR:REJECT",
-                "BEE:DMAR:ABSENT" if name == "bee-dmar" else "BEE:DMAR:INVENTORY:PASS")):
+                "BEE:DMAR:ABSENT" if iommu else "BEE:DMAR:INVENTORY:PASS")):
             sys.exit(f"{name}: unexpected DMAR inventory result")
         if "BEE:MMAP:REJECT" in log:
             sys.exit(f"{name}: unexpected memory-map rejection")
@@ -57,6 +61,13 @@ def run_case(name, expected):
             markers.append("BEE:BOOT:PASS")
         elif "BEE:BOOT:PASS" in log:
             sys.exit(f"{name}: forbidden access unexpectedly returned")
+    if iommu:
+        for prefix in ("BEE:PCI:BUSES=", "BEE:PCI:DOWNSTREAM="):
+            values = [int(l.split("=")[1], 16) for l in log.splitlines() if l.startswith(prefix)]
+            if len(values) != 1 or (name == "bee-dmar-bridge" and values[0] < (2 if "BUSES" in prefix else 1)):
+                sys.exit(f"{name}: missing real downstream topology: {prefix}")
+        if sum(log.splitlines().count(m) for m in ("BEE:DMAR:PATH_AUDIT:PASS", "BEE:DMAR:PATH_AUDIT:UNSUPPORTED")) != 1:
+            sys.exit(f"{name}: missing scope audit result")
     if (r.returncode != expected or any(log.splitlines().count(m) != 1 for m in markers)
             or any(m in log for m in ("BEE:FAIL", "BEE:PANIC"))):
         sys.exit(f"{name}: failed, exit={r.returncode}, expected={expected}")
