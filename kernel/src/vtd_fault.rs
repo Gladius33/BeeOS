@@ -75,6 +75,14 @@ pub(crate) fn take_edu_selective_denial(r:&mut impl Registers,plan:crate::vtd_ma
     let reason=match direction{Direction::Write=>WRITE_PERMISSION,Direction::Read=>READ_PERMISSION};
     take_edu_fault(r,page,direction,reason,budget)
 }
+/// An exact permission fault on the assigned IOVA; refuse to treat a
+/// permitted direction as a denial experiment.
+pub(crate) fn take_edu_rights_denial(r:&mut impl Registers,plan:crate::vtd_mapping::Plan,
+    direction:Direction,budget:u32)->Result<Fault,Error>{
+    if plan.permits(direction==Direction::Write){return Err(Error::Profile);}
+    let reason=match direction{Direction::Write=>WRITE_PERMISSION,Direction::Read=>READ_PERMISSION};
+    take_edu_fault(r,crate::vtd_mapping::IOVA,direction,reason,budget)
+}
 /// Reissue the exact previously granted IOVA only after acknowledged
 /// context removal. An absent-context fault is required, not a PTE fault.
 pub(crate) fn take_edu_revoked(r:&mut impl Registers,direction:Direction,budget:u32)->Result<Fault,Error>{
@@ -157,6 +165,18 @@ mod tests{
         let mut f=Fake::new();
         assert_eq!(take_edu_selective_denial(&mut f,plan,Probe::Table(5),Direction::Write,3),Err(Error::Profile));
         assert!(f.writes.is_empty());
+    }
+    #[test]fn rights_fault_only_for_direction_denied_by_plan(){
+        use crate::vtd_mapping::{Plan,Rights,IOVA};
+        let base=Plan::new([0x110000,0x120000,0x130000,0x140000,0x150000,0x160000],
+            Rights::ReadWrite,2,39,256).unwrap();
+        for (rights,dir,reason,bits) in [(Rights::Read,Direction::Write,WRITE_PERMISSION,0),
+            (Rights::Write,Direction::Read,READ_PERMISSION,READ)]{
+            let mut f=Fake::new();f.low=IOVA;f.high=VALID|reason|bits|u64::from(EDU_SID);
+            assert_eq!(take_edu_rights_denial(&mut f,base,dir,3),Err(Error::Profile));
+            assert!(f.writes.is_empty());
+            assert!(take_edu_rights_denial(&mut f,base.with_rights(rights),dir,3).is_ok());
+        }
     }
     #[test]fn revoked_iova_requires_context_absence_not_permission_fault(){
         for dir in [Direction::Write,Direction::Read]{
