@@ -1,4 +1,4 @@
-//! G05A.3b.2b: bounded, read-only segment-zero PCI topology.
+//! Bounded segment-zero PCI topology and BME snapshot checks.
 //! Diagnostic only: no aliases, ACS, ARI, hotplug or requester authorization.
 use crate::pci;
 const MAX_FUNCTIONS:usize=128;
@@ -60,6 +60,22 @@ impl Topology {
             }}
         }
         Ok(t)
+    }
+    /// Independently enumerate the same bounded topology after clearing BME.
+    /// No new, removed or changed function may be admitted. This is snapshot
+    /// evidence, not proof of transaction drain, alias coverage or permanence.
+    pub(crate) fn verify_disabled(&self, read:impl FnMut(u32)->u32)->Result<(),Error>{
+        let current=Self::scan(read)?;
+        if self.count!=current.count || self.buses!=current.buses ||
+           self.parents!=current.parents || self.limits!=current.limits{
+            return Err(Error::Ambiguous);
+        }
+        for (old,new) in self.nodes[..self.count].iter().zip(&current.nodes[..current.count]){
+            let mut expected=old.ok_or(Error::Invalid)?;
+            expected.info.command &= !4;
+            if *new!=Some(expected){return Err(Error::Invalid);}
+        }
+        Ok(())
     }
     pub(crate) fn find(&self,bdf:Bdf)->Option<usize>{
         self.nodes.iter().position(|n|n.is_some_and(|x|x.bdf==bdf))
@@ -154,6 +170,29 @@ mod tests{
         let node=Topology::scan(fixture).unwrap().nodes[0].unwrap();
         assert_eq!(disable_bus_master(node,fixture,|_,_|{}),Err(Error::Invalid));
         assert_eq!(disable_bus_master(node,|_|u32::MAX,|_,_|panic!()),Err(Error::Missing));
+    }
+    fn disabled_fixture(a:u32)->u32{
+        let v=fixture(a);
+        if a&255==4 && v!=u32::MAX{v & !4}else{v}
+    }
+    #[test]fn disabled_snapshot_requires_all_functions(){
+        let t=Topology::scan(fixture).unwrap();
+        assert_eq!(t.verify_disabled(disabled_fixture),Ok(()));
+        // A downstream device re-enables BME after its individual readback.
+        assert_eq!(t.verify_disabled(|a|if a==0x80032004{4}else{disabled_fixture(a)}),Err(Error::Invalid));
+        assert!(t.verify_disabled(|a|if a&0xffffff00==0x80032000{u32::MAX}else{disabled_fixture(a)}).is_err());
+    }
+    #[test]fn disabled_snapshot_rejects_replacement_and_new_device(){
+        let t=Topology::scan(fixture).unwrap();
+        assert!(t.verify_disabled(|a|if a==0x80032000{0x56788086}else{disabled_fixture(a)}).is_err());
+        assert!(t.verify_disabled(|a|if a&0xffffff00==0x80003000{
+            match a&255{0=>0x12348086,4=>0,8=>0x02000000,12=>0,_=>panic!()}
+        }else{disabled_fixture(a)}).is_err());
+    }
+    #[test]fn disabled_snapshot_rejects_bridge_and_command_changes(){
+        let t=Topology::scan(fixture).unwrap();
+        assert!(t.verify_disabled(|a|if a==0x80000818{0x00040200}else{disabled_fixture(a)}).is_err());
+        assert!(t.verify_disabled(|a|if a==0x80032004{2}else{disabled_fixture(a)}).is_err());
     }
     #[test]fn bdf_address(){
         assert_eq!(address(Bdf{bus:3,device:4,function:7},252),Some(0x800327fc));
