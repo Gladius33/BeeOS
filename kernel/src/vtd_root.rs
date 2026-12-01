@@ -623,3 +623,133 @@ mod qi_activation_tests{
         assert_eq!(b.writes,0);
     }
 }
+
+// G05A.6d.13 — serialized QI producer for a permanently pinned ring.
+// Intel VT-d IQH/IQT/IQA, global IEC + status-write wait descriptor.
+// Memory implementation must be monitor-owned and coherent with the IOMMU.
+#[allow(dead_code)]
+pub(crate) trait QiMemory {
+    fn read_word(&mut self, offset:u16)->Option<u64>;
+    fn write_word(&mut self, offset:u16, value:u64)->bool;
+    fn read_status(&mut self)->Option<u32>;
+    fn write_status(&mut self,value:u32)->bool;
+    fn synchronize(&mut self)->bool;
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum QiSubmitError { State, Address, Memory, Timeout, Foreign, Exhausted }
+#[allow(dead_code)]
+pub(crate) struct QiProducer { root:u64,queue:u64,status:u64,tail:u16,nonce:u32,retired:bool }
+#[allow(dead_code)]
+impl QiProducer {
+    pub(crate) fn new(root:u64,queue:u64,status:u64)->Option<Self>{
+        QiPair::new(queue,status,1,0,0).ok()?;
+        if root&4095!=0 || !(0x100000..0x200000).contains(&root) ||
+            root==queue || root==status&!4095{return None;}
+        Some(Self{root,queue,status,tail:0,nonce:0,retired:false})
+    }
+    fn healthy(&self,r:&mut (impl Registers+?Sized),expected:u32)->bool{
+        r.read32(GSTS)==expected && r.read64(ROOT_ADDR)==self.root &&
+            r.read64(IQA)==self.queue && r.read32(QI_FSTS)&!0xff00==0
+    }
+    pub(crate) fn submit(&mut self,r:&mut (impl Registers+?Sized),m:&mut impl QiMemory,
+        expected:u32,budget:u32)->Result<u32,QiSubmitError>{
+        if self.retired{return Err(QiSubmitError::State);}
+        let result=self.run(r,m,expected,budget);
+        if result.is_err(){self.retired=true;}result
+    }
+    fn run(&mut self,r:&mut (impl Registers+?Sized),m:&mut impl QiMemory,
+        expected:u32,budget:u32)->Result<u32,QiSubmitError>{
+        if !(1..=1_000_000).contains(&budget) ||
+            expected&!( (1<<24)|(1<<25)|(1<<23)) !=RTPS|TES|QIES ||
+            !self.healthy(r,expected) || r.read64(IQH)!=u64::from(self.tail) ||
+            r.read64(IQT)!=u64::from(self.tail){return Err(QiSubmitError::State);}
+        let nonce=self.nonce.checked_add(1).ok_or(QiSubmitError::Exhausted)?;
+        if m.read_status()!=Some(self.nonce){return Err(QiSubmitError::Foreign);}
+        let p=QiPair::new(self.queue,self.status,nonce,self.tail,self.tail)
+            .map_err(|_|QiSubmitError::Address)?;
+        if !m.write_status(0) || !m.synchronize() || m.read_status()!=Some(0){
+            return Err(QiSubmitError::Memory);}
+        for (off,word) in [(p.first,p.iec[0]),(p.first+8,p.iec[1]),
+            (p.second,p.wait[0]),(p.second+8,p.wait[1])]{
+            if !m.write_word(off,word){return Err(QiSubmitError::Memory);}
+        }
+        if !m.synchronize() || m.read_word(p.first)!=Some(p.iec[0]) ||
+            m.read_word(p.first+8)!=Some(p.iec[1]) || m.read_word(p.second)!=Some(p.wait[0]) ||
+            m.read_word(p.second+8)!=Some(p.wait[1]){return Err(QiSubmitError::Memory);}
+        if !self.healthy(r,expected) || r.read64(IQH)!=u64::from(self.tail) ||
+            r.read64(IQT)!=u64::from(self.tail) || m.read_status()!=Some(0){
+            return Err(QiSubmitError::State);}
+        r.write64(IQT,u64::from(p.next_tail));
+        for _ in 0..budget{
+            if !self.healthy(r,expected) || r.read64(IQT)!=u64::from(p.next_tail){
+                return Err(QiSubmitError::State);}
+            let h=r.read64(IQH);
+            if h!=u64::from(p.first) && h!=u64::from(p.second) && h!=u64::from(p.next_tail){
+                return Err(QiSubmitError::Foreign);}
+            if !m.synchronize(){return Err(QiSubmitError::Memory);}
+            match m.read_status(){
+                Some(0)=>{},
+                Some(v) if v==nonce=>{
+                    if h==u64::from(p.next_tail){
+                        if !self.healthy(r,expected){return Err(QiSubmitError::State);}
+                        self.tail=p.next_tail;self.nonce=nonce;return Ok(nonce);
+                    }
+                },
+                _=>return Err(QiSubmitError::Foreign),
+            }
+            core::hint::spin_loop();
+        }
+        Err(QiSubmitError::Timeout)
+    }
+}
+#[cfg(test)]
+mod qi_producer_tests{
+    use super::*;
+    use std::{cell::Cell,rc::Rc};
+    const STATE:u32=RTPS|TES|QIES;
+    struct Fake{tail:u64,head:u64,ack:bool,status:Rc<Cell<u32>>,writes:u32}
+    impl Registers for Fake{
+        fn read32(&mut self,o:usize)->u32{match o{GSTS=>STATE,QI_FSTS=>0,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{ROOT_ADDR=>0x110000,IQA=>0x120000,IQH=>self.head,IQT=>self.tail,_=>panic!()}}
+        fn write32(&mut self,_:usize,_:u32){panic!()}
+        fn write64(&mut self,o:usize,v:u64){assert_eq!(o,IQT);self.tail=v;self.writes+=1;
+            if self.ack{self.head=v;self.status.set(self.writes);}}
+    }
+    struct Mem{words:[u64;512],status:Rc<Cell<u32>>,bad:bool}
+    impl QiMemory for Mem{
+        fn read_word(&mut self,o:u16)->Option<u64>{Some(self.words[usize::from(o/8)])}
+        fn write_word(&mut self,o:u16,v:u64)->bool{self.words[usize::from(o/8)]=if self.bad{v^1}else{v};true}
+        fn read_status(&mut self)->Option<u32>{Some(self.status.get())}
+        fn write_status(&mut self,v:u32)->bool{self.status.set(v);true}
+        fn synchronize(&mut self)->bool{true}
+    }
+    fn fixture()->(QiProducer,Fake,Mem){
+        let s=Rc::new(Cell::new(0));
+        (QiProducer::new(0x110000,0x120000,0x130000).unwrap(),
+         Fake{tail:0,head:0,ack:true,status:s.clone(),writes:0},
+         Mem{words:[0;512],status:s,bad:false})
+    }
+    #[test]fn completed_ring_wrap_and_fresh_nonces(){
+        let (mut p,mut r,mut m)=fixture();
+        for n in 1..=129{assert_eq!(p.submit(&mut r,&mut m,STATE,2),Ok(n));}
+        assert_eq!(r.tail,32);assert_eq!(r.head,32);assert_eq!(m.status.get(),129);
+    }
+    #[test]fn timeout_retires_even_after_late_ack(){
+        let (mut p,mut r,mut m)=fixture();r.ack=false;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Timeout));
+        r.head=r.tail;m.status.set(1);
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));assert_eq!(r.writes,1);
+    }
+    #[test]fn stale_completion_and_corrupted_descriptor_no_tail_write(){
+        let (mut p,mut r,mut m)=fixture();m.status.set(1);
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Foreign));assert_eq!(r.writes,0);
+        let (mut p,mut r,mut m)=fixture();m.bad=true;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Memory));assert_eq!(r.writes,0);
+    }
+    #[test]fn foreign_head_and_overlapping_memory_refused(){
+        let (mut p,mut r,mut m)=fixture();r.head=16;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));assert_eq!(r.writes,0);
+        assert!(QiProducer::new(0x110000,0x120000,0x110004).is_none());
+    }
+}
