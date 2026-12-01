@@ -104,7 +104,10 @@
         "G05A.3b.2b merged c649f97; PR CI 46609072686 passed.",
         "G05A.3b.3a proposed: checked 16-bit BME clear for observed functions, no outstanding transaction drain or requester coverage guarantee; CI pending. No P0 closure.",
         "G05A.3b.3a merged 77759ae; PR CI 46617947285 passed.",
-        "G05A.3b.3b proposed: second independent topology snapshot with all observed BME bits clear and unchanged other command bits; CI pending. No DMA drain or alias coverage proof. Physical qualification deferred to final core consolidation; P0 gates unchanged."
+        "G05A.3b.3b proposed: second independent topology snapshot with all observed BME bits clear and unchanged other command bits; CI pending. No DMA drain or alias coverage proof. Physical qualification deferred to final core consolidation; P0 gates unchanged.",
+        "G05A.3b.3b merged b04494b; CI 46621861438 passed.",
+        "G05A.3b.3c proposed: mandatory single segment-zero INCLUDE_PCI_ALL and no missing explicit PCI scopes; counts checked. Firmware declaration only, not hardware routing evidence. CI pending; translation and assignment disabled.",
+        "CI 46625264968: host tests passed, QEMU rejected explicit scopes as designed; corrected test expectations to require exact refusal after all prior PCI witnesses and forbid continued boot. Positive catch-all guest fixture outstanding."
       ]
     },
     {

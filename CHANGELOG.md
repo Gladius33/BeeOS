@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.3b.3c (partial)
+- Require the single segment-zero DRHD to declare INCLUDE_PCI_ALL, with no missing explicit PCI scope and consistent observed counts, after independent PCI BME recheck. Both QEMU IOMMU profiles emit explicit scopes without INCLUDE_PCI_ALL and must stop at the exact coverage refusal marker; two new host tests include a synthetic positive catch-all. A positive guest fixture is still required. CI pending.
+- G05A.3b.3b merged in PR #27; CI 46621861438 passed. Firmware declaration is not verified physical routing, alias coverage, transaction drain or DMA isolation. Translation and device assignment remain disabled.
+
 ## Unreleased — G05A.3b.3b (partial)
 - Independently enumerate the bounded PCI topology again after BME disable; reject changed identities, bridge windows, command bits, missing or new functions. Three host tests and mandatory witness in both IOMMU guest profiles. CI pending.
 - G05A.3b.3a merged in PR #26; CI 46617947285 passed. No requester coverage or transaction drain proof. Translation and device assignment stay disabled.

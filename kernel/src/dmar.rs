@@ -204,6 +204,17 @@ pub(crate) fn direct_endpoints(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u3
         audit.observed_unlisted=topology.count-audit.matched;
         Ok(audit)
     }
+/// Firmware-declared coverage for the sole segment-zero lab remapper.
+/// INCLUDE_PCI_ALL covers the entire declared segment, not just enumerated
+/// BDFs. Explicit scopes alone cannot establish that unseen requester IDs
+/// are routed here. This is not a hardware routing or DMA isolation proof.
+pub(crate) fn declared_requester_gate(a:&ScopeAudit,observed:usize)->Result<()>{
+    if observed==0 || !a.include_all || a.missing!=0 ||
+        a.matched.checked_add(a.observed_unlisted)!=Some(observed){
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +317,19 @@ mod tests {
         assert_eq!((a.matched,a.missing,a.interrupt),(0,1,1));
         assert_eq!(audit(&[2,8,0,0,0,0,1,0,1,10,0,0,0,0,1,0,4,0]),Err(Error::Duplicate));
         assert_eq!(audit(&[1,8,0,0,0,0,1,0]),Err(Error::Format));
+    }
+    #[test]fn declared_gate_requires_catch_all_even_with_full_inventory(){
+        let mut a=ScopeAudit{matched:2,missing:0,interrupt:0,subtrees:1,observed_unlisted:0,include_all:false};
+        assert_eq!(declared_requester_gate(&a,2),Err(Error::Unsupported));
+        a.include_all=true;assert_eq!(declared_requester_gate(&a,2),Ok(()));
+        a.missing=1;assert_eq!(declared_requester_gate(&a,2),Err(Error::Unsupported));
+    }
+    #[test]fn declared_gate_handles_unlisted_but_rejects_bad_counts(){
+        let mut a=ScopeAudit{matched:0,missing:0,interrupt:1,subtrees:0,observed_unlisted:2,include_all:true};
+        assert_eq!(declared_requester_gate(&a,2),Ok(()));
+        assert!(declared_requester_gate(&a,0).is_err());
+        assert!(declared_requester_gate(&a,3).is_err());
+        a.matched=usize::MAX;assert!(declared_requester_gate(&a,2).is_err());
     }
     #[test] fn unreadable_and_overflow(){
         assert_eq!(parse(&mut |_,_|false,0,48),Err(Error::Io));
