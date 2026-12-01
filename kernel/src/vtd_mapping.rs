@@ -57,10 +57,108 @@ impl Plan{
         (0..5).all(|t|(0..512).all(|i|read(self.pages[t],i)==self.word(t,i,present).unwrap()))
     }
 }
+/// Two independent fixed bus-zero EDU requesters; model only. The caller
+/// must prove both identities, routing, quiescence and permanent page
+/// ownership before any future publication. Do not use in ordinary boot.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) struct DualPlan{pages:[u64;10],rights:[Rights;2]}
+#[allow(dead_code)]
+impl DualPlan{
+    // Roles: root, context, A-L3/L2/L1/data, B-L3/L2/L1/data.
+    // Requester A 00:04.0 -> domain 1; B 00:05.0 -> domain 2.
+    // Both receive the same IOVA, backed by different physical frames.
+    pub(crate) fn new(pages:[u64;10],rights:[Rights;2],sagaw:u8,mgaw:u8,domains:u32)->Result<Self,Error>{
+        if sagaw&2==0 || mgaw<39 || domains<3{return Err(Error::Capability);}
+        for (i,&p) in pages.iter().enumerate(){
+            if !(0x100000..0x200000).contains(&p) || p&4095!=0 || pages[..i].contains(&p){
+                return Err(Error::Address);
+            }
+        }
+        Ok(Self{pages,rights})
+    }
+    /// Mask bit 0/1 publishes only the corresponding requester context.
+    /// No data frame can be mistaken for a translation table.
+    pub(crate) fn word(&self,table:usize,index:usize,mask:u8)->Option<u64>{
+        if table>=10 || table==5 || table==9 || index>=512 || mask&!3!=0{return None;}
+        if table==0{return Some(if index==0{self.pages[1]|1}else{0});}
+        if table==1{
+            for d in 0..2{
+                let sid=0x20+8*d;
+                let start=2+4*d;
+                if mask&(1<<d)!=0{
+                    if index==2*sid{return Some(self.pages[start]|1);}
+                    if index==2*sid+1{return Some((((d+1) as u64)<<8)|1);}
+                }
+            }
+            return Some(0);
+        }
+        let d=if table<6{0}else{1};
+        let start=2+4*d;
+        Some(match (table-start,index){
+            (0,0)=>self.pages[start+1]|3,
+            (1,2)=>self.pages[start+2]|3,
+            (2,0)=>self.pages[start+3]|self.rights[d].bits(),
+            _=>0,
+        })
+    }
+    pub(crate) fn verify(&self,mask:u8,mut read:impl FnMut(u64,usize)->u64)->bool{
+        if mask&!3!=0{return false;}
+        [0,1,2,3,4,6,7,8].iter().all(|&t|
+            (0..512).all(|i|self.word(t,i,mask)==Some(read(self.pages[t],i))))
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
     fn pages()->[u64;6]{[0x110000,0x120000,0x130000,0x140000,0x150000,0x160000]}
+    fn dual_pages()->[u64;10]{[0x110000,0x111000,0x112000,0x113000,0x114000,0x115000,
+        0x116000,0x117000,0x118000,0x119000]}
+    #[test]fn distinct_requesters_domains_and_same_iova_backed_by_distinct_frames(){
+        let a=dual_pages();
+        let p=DualPlan::new(a,[Rights::Read,Rights::Write],2,39,256).unwrap();
+        assert_eq!(p.word(0,0,3),Some(a[1]|1));
+        assert_eq!(p.word(1,64,3),Some(a[2]|1));assert_eq!(p.word(1,65,3),Some(0x101));
+        assert_eq!(p.word(1,80,3),Some(a[6]|1));assert_eq!(p.word(1,81,3),Some(0x201));
+        for (t,i,v) in [(2,0,a[3]|3),(3,2,a[4]|3),(4,0,a[5]|1),
+            (6,0,a[7]|3),(7,2,a[8]|3),(8,0,a[9]|2)]{assert_eq!(p.word(t,i,3),Some(v));}
+        for t in [0,1,2,3,4,6,7,8]{
+            assert_eq!((0..512).filter(|&i|p.word(t,i,3)!=Some(0)).count(),if t==1{4}else{1});
+        }
+        assert!(p.word(5,0,3).is_none());assert!(p.word(9,0,3).is_none());
+    }
+    #[test]fn independent_context_publication_and_revocation(){
+        let p=DualPlan::new(dual_pages(),[Rights::ReadWrite;2],2,39,3).unwrap();
+        for mask in 0..4{
+            for (d,start) in [(0,64),(1,80)]{
+                assert_eq!(p.word(1,start,mask).unwrap()!=0,mask&(1<<d)!=0);
+                assert_eq!(p.word(1,start+1,mask).unwrap()!=0,mask&(1<<d)!=0);
+            }
+            assert_eq!((0..512).filter(|&i|p.word(1,i,mask)!=Some(0)).count(),2*mask.count_ones() as usize);
+        }
+        assert!(p.word(1,64,4).is_none());assert!(!p.verify(4,|_,_|panic!()));
+    }
+    #[test]fn every_cross_domain_alias_and_invalid_page_rejected(){
+        let a=dual_pages();
+        for i in 0..10{
+            for j in 0..i{
+                let mut b=a;b[i]=b[j];
+                assert_eq!(DualPlan::new(b,[Rights::ReadWrite;2],2,39,3),Err(Error::Address));
+            }
+            let mut b=a;b[i]+=1;
+            assert_eq!(DualPlan::new(b,[Rights::ReadWrite;2],2,39,3),Err(Error::Address));
+        }
+        assert_eq!(DualPlan::new(a,[Rights::ReadWrite;2],2,39,2),Err(Error::Capability));
+    }
+    #[test]fn dual_readback_rejects_cross_domain_pointer_and_foreign_context(){
+        let a=dual_pages();
+        let p=DualPlan::new(a,[Rights::ReadWrite;2],2,39,256).unwrap();
+        let read=|pa,i|p.word(a.iter().position(|&x|x==pa).unwrap(),i,3).unwrap();
+        assert!(p.verify(3,read));assert!(!p.verify(1,read));
+        assert!(!p.verify(3,|pa,i|if pa==a[1]&&i==80{a[2]|1}else{read(pa,i)}));
+        assert!(!p.verify(3,|pa,i|if pa==a[8]&&i==0{a[5]|3}else{read(pa,i)}));
+        assert!(!p.verify(3,|pa,i|if pa==a[1]&&i==96{a[2]|1}else{read(pa,i)}));
+    }
     #[test]fn exact_one_requester_and_one_leaf(){
         for rights in [Rights::Read,Rights::Write,Rights::ReadWrite]{
             let p=Plan::new(pages(),rights,2,39,256).unwrap();
