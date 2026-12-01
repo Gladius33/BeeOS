@@ -901,6 +901,8 @@ mod boot {
                         line(b"BEE:VTD:DUAL:UNPUBLISHED_PASS");
                         if !fixture_qi_activation(&map,&topology){line(b"BEE:QI:REJECT");finish(false);}
                         line(b"BEE:QI:ENABLE_PASS");
+                        if !fixture_qi_completion(&map,&topology){line(b"BEE:QI:COMPLETION_REJECT");finish(false);}
+                        line(b"BEE:QI:COMPLETION_PASS");
                         line(b"BEE:VTD:DUAL:COMPLETE");finish(true);
                     }
                     if fixture==1{
