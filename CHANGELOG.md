@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — G05A.6d.10–12
+- G05A.6d.7–9 merged f7758be (#77), combined CI 46758344836 passed (176 host tests, 17 QEMU cases). G05A.6d.10 (#78, 08beec2), CI 46759127933 passed (181 host tests, 17 QEMU cases including terminal Q35 QI activation, exact QIES/IQA and zero queue head/tail with TE preserved). Earlier run 46758876640 rejected delayed IQA readback; corrected narrowly for QEMU, strict generic path and exact post-enable checks retained. No descriptor submission or interrupt delivery yet. G05A.6d.11 (#79, 77e7c2c), CI 46758632802 passed (180 host tests, 17 existing QEMU cases); zero-table IRTA/IRE register protocol model. G05A.6d.12 (#80, 204738a), CI 46758642045 passed (180 host tests, 17 existing QEMU cases); exact single-vector remappable MSI encoding model. Combined CI pending; P0 open, no physical qualification.
+
 ## Unreleased — G05A.6d.7–9
 - G05A.6d.7 (#74, d8c0ef0), CI 46757296676 passed (167 host tests and 17 QEMU cases, live BEE:ECAM:IDENTITY_PASS on fixed Q35). G05A.6d.8 (#75, 0033a56), CI 46757303806 passed (172 host tests and existing QEMU suite): ordered IRTE publication/revocation model. G05A.6d.9 (#76, 9de56b1), CI 46757313199 passed (171 host tests and existing QEMU suite): exact QI descriptor/ring model. Combined CI pending; no live QI/IRTA, interrupt delivery or physical qualification. P0 remains open.
 
