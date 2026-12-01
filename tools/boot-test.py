@@ -4,19 +4,24 @@ import sys
 
 CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
          ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35),
-         ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 35), ("bee-dmar-bridge", 35)]
+         ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 35), ("bee-dmar-bridge", 35),
+         ("bee-dmar-edu", 35), ("bee-vtd-lab", 35), ("bee-vtd-lab-wrong", 35)]
 
 def run_case(name, expected):
     cpus = {"bee-smp2": "2", "bee-smp4": "4", "bee-smp-timeout": "4"}.get(name, "1")
-    iommu = name in ("bee-dmar", "bee-dmar-bridge")
+    fixture = name in ("bee-vtd-lab", "bee-vtd-lab-wrong")
+    wrong_fixture = name == "bee-vtd-lab-wrong"
+    iommu = name in ("bee-dmar", "bee-dmar-bridge", "bee-dmar-edu") or fixture
     machine = "q35,accel=tcg" if iommu else "pc,accel=tcg"
     cmd = ["qemu-system-x86_64", "-machine", machine, "-cpu", "qemu64,+nx",
            "-m", "128M", "-smp", cpus, "-display", "none", "-monitor", "none",
            "-serial", "stdio", "-no-reboot", "-no-shutdown", "-nic", "none",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel",
-           f"build/{'bee' if iommu else name}.bin"]
+           f"build/{'bee-vtd-lab' if fixture else 'bee' if iommu else name}.bin"]
     if iommu:
         cmd.extend(["-device", "intel-iommu"])
+    if name in ("bee-dmar-edu", "bee-vtd-lab"):
+        cmd.extend(["-device", "edu,addr=0x4"])
     if name == "bee-dmar-bridge":
         cmd.extend(["-device", "pcie-root-port,id=rp1,bus=pcie.0,addr=0x5",
                     "-device", "pci-testdev,bus=rp1"])
@@ -33,19 +38,27 @@ def run_case(name, expected):
         markers.append("BEE:MMAP:REJECT")
         if any(m in log for m in ("BEE:MMAP:PASS","BEE:DMAR:ABSENT","BEE:DMAR:INVENTORY:PASS","BEE:VTD:CAPS:PASS","BEE:VTD:ROOT:PASS","BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):
             sys.exit(f"{name}: malformed map accepted")
+    elif wrong_fixture:
+        markers.extend(["BEE:MMAP:PASS", "BEE:VTD:FIXTURE:FLAG", "BEE:DMAR:INVENTORY:PASS",
+                        "BEE:VTD:ROOT:PASS", "BEE:PCI:TOPOLOGY:PASS",
+                        "BEE:DMAR:PATH_AUDIT:PASS", "BEE:VTD:FIXTURE:REJECT"])
+        if any(m in log for m in ("BEE:VTD:FIXTURE:IDENTITY_PASS", "BEE:PCI:BME:PASS",
+                                  "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:TE:PASS", "BEE:BOOT:PASS")):
+            sys.exit(f"{name}: wrong fixture advanced")
     elif iommu:
         # QEMU emits explicit PCI scopes, not INCLUDE_PCI_ALL. Prove the
         # strict coverage gate stops execution after the full PCI checks.
-        markers.extend(["BEE:MMAP:PASS", "BEE:DMAR:INVENTORY:PASS",
+        markers.extend(["BEE:MMAP:PASS", * (["BEE:VTD:FIXTURE:FLAG"] if fixture else []), "BEE:DMAR:INVENTORY:PASS",
                         "BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS",
                         "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS",
+                        * (["BEE:VTD:FIXTURE:IDENTITY_PASS"] if fixture else []),
                         "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS",
                         "BEE:VTD:INVALIDATE:PASS", "BEE:DMAR:DECLARED_COVERAGE:REJECT"])
         forbidden = ("BEE:MMAP:REJECT", "BEE:DMAR:ABSENT", "BEE:DMAR:REJECT",
                      "BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT",
                      "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT", "BEE:VTD:INVALIDATE:REJECT",
                      "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:DMAR:COVERAGE:UNPROVEN",
-                     "BEE:VTD:TE:PASS", "BEE:DMA:ASSIGNMENT:DISABLED",
+                     "BEE:VTD:TE:PASS", "BEE:VTD:FIXTURE:REJECT", "BEE:DMA:ASSIGNMENT:DISABLED",
                      "BEE:FRAMES:PASS", "BEE:IRQ:PASS", "BEE:IPC:SCHED:PASS",
                      "BEE:RING3:PASS", "BEE:DOMAINS:PASS", "BEE:LIFECYCLE:PASS",
                      "BEE:PREEMPT:PASS", "BEE:FXCAP:PASS", "BEE:BOOT:PASS")
@@ -78,7 +91,9 @@ def run_case(name, expected):
             markers.append("BEE:BOOT:PASS")
         elif "BEE:BOOT:PASS" in log:
             sys.exit(f"{name}: forbidden access unexpectedly returned")
-    if iommu:
+    if not fixture and "BEE:VTD:FIXTURE:" in log:
+        sys.exit(f"{name}: ordinary image exposed fixture flag")
+    if iommu and not wrong_fixture:
         drain = [int(l.split("=")[1], 16) for l in log.splitlines() if l.startswith("BEE:VTD:DRAIN_REQUESTS=")]
         cap = [int(l.split("=")[1], 16) for l in log.splitlines() if l.startswith("BEE:VTD:CAP=")]
         if len(drain)!=1 or len(cap)!=1 or drain[0] != (((cap[0]>>55)&1)|(((cap[0]>>54)&1)<<1)):
