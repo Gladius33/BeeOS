@@ -124,7 +124,10 @@ pub(crate) fn disable_bus_master(
 /// The caller must additionally verify the entire 1 MiB aperture is outside
 /// usable RAM and map only the first 4 KiB via a private UC window.
 pub(crate) fn edu_bar(node:Node,mut read:impl FnMut(u32)->u32)->Result<u64,Error>{
-    if node.bdf!=(Bdf{bus:0,device:4,function:0}) || node.bridge.is_some() ||
+    edu_bar_at(node,4,&mut read)
+}
+fn edu_bar_at(node:Node,slot:u8,mut read:impl FnMut(u32)->u32)->Result<u64,Error>{
+    if !matches!(slot,4|5) || node.bdf!=(Bdf{bus:0,device:slot,function:0}) || node.bridge.is_some() ||
        node.info.vendor!=0x1234 || node.info.product!=0x11e8 || node.info.header&0x7f!=0{
         return Err(Error::Invalid);
     }
@@ -145,6 +148,25 @@ pub(crate) fn edu_bar(node:Node,mut read:impl FnMut(u32)->u32)->Result<u64,Error
         return Err(Error::Invalid);
     }
     Ok(u64::from(raw))
+}
+/// Read-only, fixed two-requester laboratory BAR witness. The caller must
+/// prove the immutable dual fixture identity and exclude both apertures
+/// from usable RAM before any MMIO. No bus mastering is enabled here.
+#[allow(dead_code)]
+pub(crate) fn dual_edu_bars(topology:&Topology,mut read:impl FnMut(u32)->u32)->Result<[u64;2],Error>{
+    topology.verify_disabled(&mut read)?;
+    let a=topology.nodes[topology.find(Bdf{bus:0,device:4,function:0}).ok_or(Error::Missing)?].ok_or(Error::Missing)?;
+    let b=topology.nodes[topology.find(Bdf{bus:0,device:5,function:0}).ok_or(Error::Missing)?].ok_or(Error::Missing)?;
+    let first=edu_bar_at(a,4,&mut read)?;
+    let second=edu_bar_at(b,5,&mut read)?;
+    if first==second{return Err(Error::Ambiguous);}
+    // The aligned fixed 1 MiB apertures cannot partially overlap.
+    // Recheck the complete inventory and both addresses after reading them.
+    topology.verify_disabled(&mut read)?;
+    if edu_bar_at(a,4,&mut read)?!=first || edu_bar_at(b,5,&mut read)?!=second{
+        return Err(Error::Invalid);
+    }
+    Ok([first,second])
 }
 /// Enable only EDU BME for the bounded fixture experiment; never use as a
 /// general device assignment API. Caller owns the latch, verified the BAR
@@ -260,6 +282,29 @@ mod tests{
         assert!(enable_edu_bus_master(edu_node(),0xfeb00000,read,|_,_|panic!()).is_err());
         let mut n=edu_node();n.bdf.device=5;
         assert!(edu_bar(n,|_|panic!()).is_err());
+    }
+    fn dual_bar_fixture(a:u32)->u32{
+        if (a>>16)&255!=0 || (a>>8)&7!=0{return u32::MAX;}
+        let slot=(a>>11)&31;
+        if !matches!(slot,4|5){return u32::MAX;}
+        match a&255{0=>0x11e81234,4=>0x103,8=>0x00ff0000,12=>0,
+            0x10=>if slot==4{0xfea00000}else{0xfeb00000},_=>panic!()}
+    }
+    #[test]fn dual_bars_are_distinct_and_both_requesters_remain_disabled(){
+        let t=Topology::scan(dual_bar_fixture).unwrap();
+        assert_eq!(dual_edu_bars(&t,dual_bar_fixture),Ok([0xfea00000,0xfeb00000]));
+        assert_eq!(dual_edu_bars(&t,|a|if a==0x80002810{0xfea00000}else{dual_bar_fixture(a)}),Err(Error::Ambiguous));
+        assert!(dual_edu_bars(&t,|a|if a==0x80002804{0x107}else{dual_bar_fixture(a)}).is_err());
+        assert!(dual_edu_bars(&t,|a|if a==0x80002800{0x11111234}else{dual_bar_fixture(a)}).is_err());
+        assert!(dual_edu_bars(&t,|a|if a==0x80002810{0xfed00000}else{dual_bar_fixture(a)}).is_err());
+    }
+    #[test]fn dual_bar_recheck_rejects_late_change(){
+        let t=Topology::scan(dual_bar_fixture).unwrap();
+        let mut reads=0;
+        assert!(dual_edu_bars(&t,|a|{
+            if a==0x80002810{reads+=1;if reads>2{return 0xfec00000;}}
+            dual_bar_fixture(a)
+        }).is_err());
     }
     #[test]fn edu_bme_readback_failure_rejected(){
         let read=|a|match a&255{0=>0x11e81234,4=>0x103,0x10=>0xfeb00000,_=>panic!()};
