@@ -36,13 +36,26 @@ pub(crate) trait Registers{
 /// Caller must check canary contents and independent remapper fault evidence.
 pub(crate) fn transfer(r:&mut impl Registers,pair:CanaryPair,direction:Direction,budget:u32)
     ->Result<(),Error>{
-    if budget==0{return Err(Error::Timeout);}
-    if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
-    if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     let (src,dst,dir)=match direction{
         Direction::LoadSource=>(pair.source,BUFFER,0),
         Direction::StoreDestination=>(BUFFER,pair.destination,TO_RAM),
     };
+    transfer_fixed(r,src,dst,dir,budget)
+}
+/// Only the single IOVA from the fixed selective translation plan.
+pub(crate) fn transfer_selective(r:&mut impl Registers,direction:Direction,budget:u32)
+    ->Result<(),Error>{
+    let (src,dst,dir)=match direction{
+        Direction::LoadSource=>(crate::vtd_mapping::IOVA,BUFFER,0),
+        Direction::StoreDestination=>(BUFFER,crate::vtd_mapping::IOVA,TO_RAM),
+    };
+    transfer_fixed(r,src,dst,dir,budget)
+}
+fn transfer_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64,budget:u32)
+    ->Result<(),Error>{
+    if budget==0{return Err(Error::Timeout);}
+    if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
+    if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(SRC,src);
     r.write64(DST,dst);
     r.write64(COUNT,CANARY_BYTES);
