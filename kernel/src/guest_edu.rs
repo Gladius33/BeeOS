@@ -256,6 +256,20 @@ fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         }
     }
     line(b"BEE:EDU:SELECTIVE_DENIALS:PASS");
+    // Prime the exact mapping again immediately before revocation. A fresh
+    // pattern plus independent readback prevents a stale SRAM result from
+    // substituting for a successful current translation.
+    let prime=|i:usize|edu_pattern(i)^0x1357_9bdf_2468_ace0;
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),prime(i));}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
+        !fixture_fault_empty(map,true) || !plan.verify(true,read) ||
+        !(0..512).all(|i|read(pages[5],i)==prime(i)){return false;}
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        !fixture_fault_empty(map,true) || !plan.verify(true,read) ||
+        !(0..512).all(|i|read(pages[5],i)==if i<8{prime(i)}else{EDU_SENTINEL}) ||
+        !(0..512).all(|i|read(f.source as u64,i)==edu_pattern(i)){return false;}
+    line(b"BEE:EDU:REVOKE_PRIME:PASS");
     // Unpublish even on the successful terminal path; do not recycle.
     // This is a static cleanup witness, not a drain/reuse qualification.
     write(pages[1],64,0);
@@ -266,6 +280,22 @@ fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         fixture_mmio(map,vtd::LAB_BASE,4096,|va|
             vtd_root::invalidate_active_lab(&mut VtdMmio(va),pages[0],1_000_000).is_ok())!=Some(true) ||
         !plan.verify(false,read) || !fixture_fault_empty(map,true){return false;}
+    // Do not reclaim any page. Reissue the old, just-cached IOVA after
+    // both invalidations and require exact absent-context faults.
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
+    for (op,dir) in [(FixtureTransfer::SelectiveStore,vtd_fault::Direction::Write),
+        (FixtureTransfer::SelectiveLoad,vtd_fault::Direction::Read)]{
+        if !fixture_fault_empty(map,true) || !plan.verify(false,read) ||
+            !fixture_edu_run(map,topology,f,op){return false;}
+        let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+            vtd_fault::take_edu_revoked(&mut VtdMmio(va),dir,1_000_000).ok()).flatten();
+        let Some(fault)=fault else{return false;};
+        if !plan.verify(false,read) || !fixture_fault_empty(map,true) ||
+            !fixture_canary_check(f,false){return false;}
+        vtd_hex(if dir==vtd_fault::Direction::Write{b"BEE:EDU:REVOKED_WRITE_IOVA="}
+            else{b"BEE:EDU:REVOKED_READ_IOVA="},fault.address);
+    }
+    line(b"BEE:EDU:REVOKED_IOVA:PASS");
     vtd_hex(b"BEE:EDU:SELECTIVE_IOVA=",vtd_mapping::IOVA);
     vtd_hex(b"BEE:EDU:SELECTIVE_PA=",pages[5]);
     vtd_hex(b"BEE:EDU:SELECTIVE_BYTES=",edu::CANARY_BYTES);
