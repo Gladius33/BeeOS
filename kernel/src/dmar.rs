@@ -215,6 +215,28 @@ pub(crate) fn declared_requester_gate(a:&ScopeAudit,observed:usize)->Result<()>{
     }
     Ok(())
 }
+/// Identity contract for a separately linked, controlled QEMU Q35+EDU
+/// laboratory image. Never substitute this for production declared coverage.
+/// No physical routing, alias or DMA isolation proof follows from PCI IDs.
+/// The guest caller must additionally require its immutable fixture flag.
+pub(crate) fn audit_q35_edu_fixture(a:&ScopeAudit,t:&crate::pci_topology::Topology)->Result<()>{
+    const DEVICES:[(u8,u8,u16,u16);6]=[
+        (0,0,0x8086,0x29c0),(1,0,0x1234,0x1111),(4,0,0x1234,0x11e8),
+        (31,0,0x8086,0x2918),(31,2,0x8086,0x2922),(31,3,0x8086,0x2930),
+    ];
+    if a.include_all || a.missing!=0 || a.subtrees!=0 || a.observed_unlisted!=0 ||
+        a.matched!=DEVICES.len() || t.count!=DEVICES.len() || t.buses!=1{
+        return Err(Error::Unsupported);
+    }
+    for (device,function,vendor,product) in DEVICES{
+        let i=t.find(crate::pci_topology::Bdf{bus:0,device,function}).ok_or(Error::Missing)?;
+        let n=t.nodes[i].ok_or(Error::Missing)?;
+        if n.bridge.is_some() || n.info.vendor!=vendor || n.info.product!=product{
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +352,37 @@ mod tests {
         assert!(declared_requester_gate(&a,0).is_err());
         assert!(declared_requester_gate(&a,3).is_err());
         a.matched=usize::MAX;assert!(declared_requester_gate(&a,2).is_err());
+    }
+    fn edu_fixture(a:u32)->u32{
+        if (a>>16)&255!=0{return u32::MAX;}
+        let (id,class,header)=match ((a>>11)&31,(a>>8)&7){
+            (0,0)=>(0x29c08086,0x0600,0),
+            (1,0)=>(0x11111234,0x0300,0),
+            (4,0)=>(0x11e81234,0x00ff,0),
+            (31,0)=>(0x29188086,0x0601,0x80),
+            (31,2)=>(0x29228086,0x0106,0x80),
+            (31,3)=>(0x29308086,0x0c05,0x80),
+            _=>return u32::MAX,
+        };
+        match a&255{0=>id,4=>0,8=>class<<16,12=>header<<16,_=>panic!()}
+    }
+    fn edu_audit()->ScopeAudit{ScopeAudit{matched:6,missing:0,interrupt:1,subtrees:0,
+        observed_unlisted:0,include_all:false}}
+    #[test]fn q35_edu_fixture_exact_identity_only(){
+        let t=crate::pci_topology::Topology::scan(edu_fixture).unwrap();
+        assert_eq!(audit_q35_edu_fixture(&edu_audit(),&t),Ok(()));
+        assert!(declared_requester_gate(&edu_audit(),t.count).is_err());
+        let t=crate::pci_topology::Topology::scan(|a|if a==0x80002000{0x11111234}else{edu_fixture(a)}).unwrap();
+        assert!(audit_q35_edu_fixture(&edu_audit(),&t).is_err());
+    }
+    #[test]fn q35_edu_fixture_rejects_incomplete_or_extra_scope(){
+        let t=crate::pci_topology::Topology::scan(edu_fixture).unwrap();
+        for a in [ScopeAudit{missing:1,..edu_audit()},ScopeAudit{matched:5,observed_unlisted:1,..edu_audit()},
+            ScopeAudit{subtrees:1,..edu_audit()},ScopeAudit{include_all:true,..edu_audit()}]{
+            assert!(audit_q35_edu_fixture(&a,&t).is_err());
+        }
+        let t=crate::pci_topology::Topology::scan(|a|if a&0xffffff00==0x80002000{u32::MAX}else{edu_fixture(a)}).unwrap();
+        assert!(audit_q35_edu_fixture(&edu_audit(),&t).is_err());
     }
     #[test] fn unreadable_and_overflow(){
         assert_eq!(parse(&mut |_,_|false,0,48),Err(Error::Io));
