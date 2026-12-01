@@ -18,6 +18,8 @@ mod vtd_root;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod pci;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod pci_topology;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
@@ -639,42 +641,55 @@ mod boot {
                     let saved:u32;
                     unsafe{asm!("in eax, dx",in("dx")0xcf8u16,out("eax")saved,options(nostack,preserves_flags));}
                     let endpoints=dmar::direct_endpoints(&mut firmware_read,addr,n);
-                    let mut observed=[false;256];
-                    let result=pci::scan(|address|{
+                    let result=pci_topology::Topology::scan(|address|{
                         let value:u32;
                         unsafe{
                             asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
                             asm!("in eax, dx",in("dx")0xcfcu16,out("eax")value,options(nostack,preserves_flags));
                         }
                         value
-                    },|f|{
-                        let rid=usize::from(f.device)*8+usize::from(f.function);
-                        observed[rid]=true;
-                        vtd_hex(b"BEE:PCI:BDF_ID=",(u64::from(f.device)<<40)|(u64::from(f.function)<<32)|(u64::from(f.vendor)<<16)|u64::from(f.product));
-                        vtd_hex(b"BEE:PCI:CLASS_CMD=",(u64::from(f.class)<<24)|(u64::from(f.header)<<16)|u64::from(f.command));
-                        true
                     });
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
-                    match result{
-                        Ok(n) if n>0=>{vtd_hex(b"BEE:PCI:COUNT=",u64::from(n));line(b"BEE:PCI:INVENTORY:PASS");
-                    // Diagnostic only: even a matching scope does not prove DMA
-                    // coverage (aliases, bridges and platform exceptions remain).
+                    let topology=match result{
+                        Ok(t) if t.count>0=>t,
+                        _=>{line(b"BEE:PCI:REJECT");finish(false);}
+                    };
+                    let mut observed=[false;256];let mut downstream=0u64;
+                    for node in topology.nodes.iter().flatten(){
+                        let f=node.info;
+                        if node.bdf.bus==0{observed[usize::from(f.device)*8+usize::from(f.function)]=true;}
+                        else{downstream+=1;}
+                        vtd_hex(b"BEE:PCI:BDF_ID=",(u64::from(node.bdf.bus)<<48)|(u64::from(f.device)<<40)|(u64::from(f.function)<<32)|(u64::from(f.vendor)<<16)|u64::from(f.product));
+                        vtd_hex(b"BEE:PCI:CLASS_CMD=",(u64::from(f.class)<<24)|(u64::from(f.header)<<16)|u64::from(f.command));
+                    }
+                    vtd_hex(b"BEE:PCI:COUNT=",topology.count as u64);
+                    vtd_hex(b"BEE:PCI:BUSES=",topology.buses as u64);
+                    vtd_hex(b"BEE:PCI:DOWNSTREAM=",downstream);
+                    line(b"BEE:PCI:INVENTORY:PASS");
+                    line(b"BEE:PCI:TOPOLOGY:PASS");
                     match endpoints {
                         Ok(scopes)=>{
                             let mut matched=0u64;let mut absent=0u64;
                             for i in 0..256 {
-                                if scopes[i] {
-                                    if observed[i]{matched+=1;}else{absent+=1;}
-                                }
+                                if scopes[i] {if observed[i]{matched+=1;}else{absent+=1;}}
                             }
                             vtd_hex(b"BEE:DMAR:DIRECT_MATCH=",matched);
                             vtd_hex(b"BEE:DMAR:DIRECT_ABSENT=",absent);
                         },
                         Err(_)=>line(b"BEE:DMAR:DIRECT_UNSUPPORTED"),
                     }
-                    line(b"BEE:DMAR:COVERAGE:UNPROVEN");},
-                        _=>{line(b"BEE:PCI:REJECT");finish(false);}
+                    match dmar::audit_topology(&mut firmware_read,addr,n,&topology){
+                        Ok(a)=>{
+                            vtd_hex(b"BEE:DMAR:PATH_MATCH=",a.matched as u64);
+                            vtd_hex(b"BEE:DMAR:PATH_MISSING=",a.missing as u64);
+                            vtd_hex(b"BEE:DMAR:SUBTREES=",a.subtrees as u64);
+                            vtd_hex(b"BEE:DMAR:INTERRUPT_SCOPES=",a.interrupt as u64);
+                            vtd_hex(b"BEE:DMAR:UNLISTED=",a.observed_unlisted as u64);
+                            line(b"BEE:DMAR:PATH_AUDIT:PASS");
+                        },
+                        Err(_)=>line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED"),
                     }
+                    line(b"BEE:DMAR:COVERAGE:UNPROVEN");
                 },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
             },
