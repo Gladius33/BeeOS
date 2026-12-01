@@ -551,3 +551,117 @@ mod ir_publication_tests {
         assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::State));
     }
 }
+
+// G05A.6d.11 — Intel VT-d IRTA, SIRTP, IRTPS, IRE and CFIS.
+// Fixed 4 KiB (256 IRTEs) xAPIC table, EIME=0, all entries absent.
+// The backend is a sole-owner register interface, not a live guest path.
+// Never enable a route here. IEC callback must prove real completion.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum IrEnableError { Address, Profile, State, Memory, Readback, Invalidate, Timeout }
+#[allow(dead_code)]
+pub(crate) struct IrActivation { attempted:bool, active:bool }
+#[allow(dead_code)]
+impl IrActivation {
+    pub(crate) const fn new()->Self{Self{attempted:false,active:false}}
+    pub(crate) fn active(&self)->bool{self.active}
+    pub(crate) fn enable(&mut self,r:&mut impl crate::vtd_root::Registers,
+        root:u64,queue:u64,table:u64,budget:u32,
+        mut pinned_absent_and_masked:impl FnMut()->bool,
+        mut invalidate:impl FnMut(&mut dyn crate::vtd_root::Registers)->bool)
+        ->Result<(),IrEnableError>{
+        const GSTS:usize=0x1c;const GCMD:usize=0x18;const IRTA:usize=0xb8;
+        const TE:u32=1<<31;const RTPS:u32=1<<30;const QIE:u32=1<<26;
+        const IRE:u32=1<<25;const SIRTP:u32=1<<24;const CFIS:u32=1<<23;
+        if self.attempted{return Err(IrEnableError::State);}self.attempted=true;
+        if [root,queue,table].iter().any(|&p|p&4095!=0 || !(0x100000..0x200000).contains(&p)) ||
+            root==queue || root==table || queue==table{return Err(IrEnableError::Address);}
+        if !(1..=1_000_000).contains(&budget){return Err(IrEnableError::State);}
+        let ver=r.read32(0);let cap=r.read64(8);let ecap=r.read64(16);
+        let caps=crate::vtd::decode(crate::vtd::Registers{version:ver,cap,ecap,status:RTPS})
+            .map_err(|_|IrEnableError::Profile)?;
+        if !caps.queued_invalidation || !caps.interrupt_remapping{return Err(IrEnableError::Profile);}
+        let before=r.read32(GSTS);
+        // Require TE and QI already active; permit initial compatibility
+        // status only. Do not adopt a foreign IRTA or prior acknowledgement.
+        if before&!CFIS!=TE|RTPS|QIE || r.read64(0x20)!=root ||
+            r.read64(0x90)!=queue || r.read64(0xb8)!=0 || r.read32(0x34)!=0 {
+            return Err(IrEnableError::State);
+        }
+        if !pinned_absent_and_masked(){return Err(IrEnableError::Memory);}
+        let address=table|7; // 2^(7+1) entries, EIME clear.
+        r.write64(IRTA,address);
+        if r.read64(IRTA)!=address || r.read32(GSTS)!=before{return Err(IrEnableError::Readback);}
+        // Preserve compatibility enable if already set during pointer setup.
+        r.write32(GCMD,TE|QIE|(before&CFIS)|SIRTP);
+        let mut ack=false;
+        for _ in 0..budget{
+            let s=r.read32(GSTS);
+            if s==before|SIRTP{ack=true;break;}
+            if s!=before || r.read32(0x34)!=0{return Err(IrEnableError::State);}
+            core::hint::spin_loop();
+        }
+        if !ack{return Err(IrEnableError::Timeout);}
+        if r.read64(IRTA)!=address || !pinned_absent_and_masked(){return Err(IrEnableError::Readback);}
+        if !invalidate(r){return Err(IrEnableError::Invalidate);}
+        if r.read32(GSTS)!=before|SIRTP || r.read64(IRTA)!=address ||
+            r.read64(0x20)!=root || r.read64(0x90)!=queue || r.read32(0x34)!=0 ||
+            !pinned_absent_and_masked(){return Err(IrEnableError::State);}
+        // Enable remapping and explicitly clear compatibility format.
+        r.write32(GCMD,TE|QIE|IRE);
+        let final_state=TE|RTPS|QIE|SIRTP|IRE;
+        for _ in 0..budget{
+            let s=r.read32(GSTS);
+            if r.read32(0x34)!=0{return Err(IrEnableError::State);}
+            if s==final_state{
+                if r.read64(IRTA)!=address || r.read64(0x20)!=root ||
+                    r.read64(0x90)!=queue || !pinned_absent_and_masked(){return Err(IrEnableError::Readback);}
+                self.active=true;return Ok(());
+            }
+            if s&!(CFIS|IRE)!=TE|RTPS|QIE|SIRTP{return Err(IrEnableError::State);}
+            core::hint::spin_loop();
+        }
+        Err(IrEnableError::Timeout)
+    }
+}
+#[cfg(test)]
+mod irta_activation_tests{
+    use super::*;
+    use crate::vtd_root::Registers;
+    const BASE:u32=(1<<31)|(1<<30)|(1<<26);
+    struct Fake{status:u32,irta:u64,ecap:u64,ack:bool,cmds:Vec<u32>}
+    impl Fake{fn new()->Self{Self{status:BASE|(1<<23),irta:0,ecap:(0xf<<8)|10,ack:true,cmds:Vec::new()}}}
+    impl Registers for Fake{
+        fn read32(&mut self,o:usize)->u32{match o{0=>0x10,0x1c=>self.status,0x34=>0,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{8=>2|(6<<8)|(47<<16)|(0x22<<24)|(3<<40),
+            16=>self.ecap,0x20=>0x110000,0x90=>0x120000,0xb8=>self.irta,_=>panic!()}}
+        fn write32(&mut self,o:usize,v:u32){assert_eq!(o,0x18);self.cmds.push(v);
+            if self.ack{self.status=BASE|(1<<24)|(v&((1<<25)|(1<<23)));}}
+        fn write64(&mut self,o:usize,v:u64){assert_eq!(o,0xb8);self.irta=v;}
+    }
+    #[test]fn exact_pointer_and_compatibility_disabled(){
+        let mut a=IrActivation::new();let mut b=Fake::new();let mut calls=0;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,4,||true,|_|{calls+=1;true}),Ok(()));
+        assert_eq!(calls,1);assert!(a.active());assert_eq!(b.irta,0x130007);
+        assert_eq!(b.cmds,[(1<<31)|(1<<26)|(1<<23)|(1<<24),(1<<31)|(1<<26)|(1<<25)]);
+        assert_eq!(b.status,BASE|(1<<24)|(1<<25));
+    }
+    #[test]fn invalidation_failure_never_enables_and_never_retries(){
+        let mut a=IrActivation::new();let mut b=Fake::new();
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,4,||true,|_|false),Err(IrEnableError::Invalidate));
+        assert_eq!(b.cmds.len(),1);assert!(!a.active());
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,4,||true,|_|true),Err(IrEnableError::State));
+    }
+    #[test]fn missing_capability_or_foreign_state_no_write(){
+        for n in 0..3{let mut a=IrActivation::new();let mut b=Fake::new();match n{0=>b.ecap&=!8,1=>b.irta=0x140007,_=>b.status|=1<<25}
+            assert!(a.enable(&mut b,0x110000,0x120000,0x130000,4,||true,|_|panic!()).is_err());
+            assert!(b.cmds.is_empty());}
+    }
+    #[test]fn timeout_and_overlapping_table_fail_closed(){
+        let mut a=IrActivation::new();let mut b=Fake::new();b.ack=false;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,2,||true,|_|panic!()),Err(IrEnableError::Timeout));
+        let mut a=IrActivation::new();let mut b=Fake::new();
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x120000,2,||true,|_|panic!()),Err(IrEnableError::Address));
+        assert!(b.cmds.is_empty());
+    }
+}
