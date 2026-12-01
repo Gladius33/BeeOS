@@ -678,11 +678,12 @@ mod boot {
         line(b"BEE:MMAP:PASS");
         // A distinct test-only link image, never an ordinary boot option.
         let fixture=unsafe{bee_vtd_fixture()};
-        if fixture>1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+        if fixture>2{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
         if fixture==1{line(b"BEE:VTD:FIXTURE:FLAG");}
+        if fixture==2{line(b"BEE:VTD:DUAL:FLAG");}
         match acpi::find_table(&mut firmware_read,b"DMAR") {
             Ok(None) => {
-                if fixture==1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                if fixture!=0{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
                 line(b"BEE:DMAR:ABSENT");
             },
             Ok(Some((addr,n))) => match dmar::parse(&mut firmware_read,addr,n) {
@@ -765,11 +766,17 @@ mod boot {
                                 }
                                 line(b"BEE:VTD:FIXTURE:IDENTITY_PASS");
                             }
+                            if fixture==2{
+                                if dmar::audit_q35_dual_edu_fixture(&a,&topology).is_err(){
+                                    line(b"BEE:VTD:DUAL:REJECT");finish(false);
+                                }
+                                line(b"BEE:VTD:DUAL:IDENTITY_PASS");
+                            }
                             dmar::declared_requester_gate(&a,topology.count).is_ok()
                         },
                         Err(_)=>{
                             line(b"BEE:DMAR:PATH_AUDIT:UNSUPPORTED");
-                            if fixture==1{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                            if fixture!=0{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
                             false
                         },
                     };
@@ -810,6 +817,15 @@ mod boot {
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
+                    if fixture==2{
+                        // This first dual fixture is deliberately inventory-only.
+                        // Leave TE off, every BME clear, and never enter ordinary boot.
+                        if declared_coverage || !vtd_apply_root(&map,false){
+                            line(b"BEE:VTD:DUAL:REJECT");finish(false);
+                        }
+                        line(b"BEE:VTD:INVALIDATE:PASS");
+                        line(b"BEE:VTD:DUAL:INVENTORY_COMPLETE");finish(true);
+                    }
                     if fixture==1{
                         // Exact identity was checked above; the ordinary
                         // firmware gate is NOT satisfied by this lab image.
