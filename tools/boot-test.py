@@ -47,7 +47,7 @@ def run_case(name, expected):
         if name == "bee-vtd-dual-lab":
             markers.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
                             "BEE:PCI:BME_RECHECK:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:INVALIDATE:PASS",
-                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:PUBLISHED_PASS", "BEE:VTD:DUAL:SELECTED_PASS", "BEE:VTD:DUAL:UNPUBLISHED_PASS", "BEE:VTD:DUAL:COMPLETE"])
+                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:PUBLISHED_PASS", "BEE:VTD:DUAL:SELECTED_PASS", "BEE:VTD:DUAL:PEER_DENIAL_PASS", "BEE:VTD:DUAL:UNPUBLISHED_PASS", "BEE:VTD:DUAL:COMPLETE"])
             forbidden.append("BEE:VTD:DUAL:REJECT")
             ids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:PCI:BDF_ID=")]
             if len(ids)!=7 or ids.count(0x0400123411e8)!=1 or ids.count(0x0500123411e8)!=1:
@@ -65,6 +65,13 @@ def run_case(name, expected):
             selected = {k: [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:VTD:DUAL:SELECTED_{k}=")] for k in ("SID","PA","IOVA","BYTES")}
             if selected["SID"]!=[0x20,0x28] or selected["IOVA"]!=[0x400000]*2 or selected["BYTES"]!=[64]*2 or len(selected["PA"])!=2 or len(set(selected["PA"]))!=2 or any(p&4095 or not 0x100000<=p<0x200000 for p in selected["PA"]):
                 sys.exit(f"{name}: invalid dual selected evidence: {selected}")
+            for d in ("WRITE","READ"):
+                sids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:VTD:DUAL:PEER_{d}_SID=")]
+                if sids!=[0x20,0x28]:
+                    sys.exit(f"{name}: wrong peer-denial SID: {sids}")
+            peer = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DUAL:PEER_DENIED_IOVA=")]
+            if peer!=[selected["PA"][1]]*2+[selected["PA"][0]]*2:
+                sys.exit(f"{name}: wrong peer-denial IOVA: {peer}")
             drain = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DRAIN_REQUESTS=")]
             cap = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:CAP=")]
             if len(drain)!=1 or len(cap)!=1 or drain[0] != (((cap[0]>>55)&1)|(((cap[0]>>54)&1)<<1)):
