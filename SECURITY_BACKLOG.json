@@ -116,7 +116,8 @@
         "G05A.4d proposed: strict declared-coverage TE path wired to guest, no positive guest activation yet; explicit-scope profiles still reject. CI pending.",
         "G05A.4d PR #33 merged 2e40982, CI 46626876519 passed; strict firmware-gated guest path.",
         "G05A.5a–f PRs #32–38 merged; #36 live fixture TE CI 46627718364 passed; #35 EDU command protocol CI 46628521786 passed; #37 fault witness CI 46627974579 passed; #38 PCI guard CI 46628460735 passed.",
-        "G05A.5g proposed: actual positive EDU DMA control before TE with pinned pages, BME cleanup, empty fault log and verified bytes. CI pending. Denial and revocation tests remain mandatory."
+        "G05A.5g proposed: actual positive EDU DMA control before TE with pinned pages, BME cleanup, empty fault log and verified bytes. CI pending. Denial and revocation tests remain mandatory.",
+        "G05A.6b proposed: fixed one-page RW mapping in existing isolated fixture, active global invalidation, positive IOVA round trip and static unpublication; CI pending. No adjacent-page or second requester negative witness, transaction drain/reuse or physical qualification. P0 remains open."
       ]
     },
     {
