@@ -9,3 +9,7 @@ The fixture may exercise actual emulator MMIO commands and later a DMA canary us
 Reference: QEMU EDU device specification, https://www.qemu.org/docs/master/specs/edu.html.
 
 Résumé : banc de test Q35/EDU isolé, identité et périmètre stricts ; aucun assouplissement de la politique du noyau normal. Qualification matérielle finale obligatoire.
+
+## G05A.5b — dedicated image
+
+The proposed `bee-vtd-lab.bin` is separately linked with `BEE_VTD_LAB=1`; every ordinary image explicitly links with zero. The kernel checks the immutable flag and exact identity contract, rejects missing DMAR or mismatched fixture identities, then still applies the ordinary coverage refusal. CI tests normal image on the EDU configuration (must refuse without fixture markers), exact fixture image (identity witness then refusal), and wrong fixture image without EDU (early rejection). No activation or relaxed coverage yet. CI pending. Never distribute this test-only image.
