@@ -571,6 +571,7 @@ mod boot {
             }
         }
     }
+    include!("guest_edu.rs");
     static REVOKE:revocation::Revocation=revocation::Revocation::new();
     #[no_mangle]
     extern "C" fn bee_revoke_begin(mask:u64)->u64 {
@@ -810,7 +811,12 @@ mod boot {
                     if fixture==1{
                         // Exact identity was checked above; the ordinary
                         // firmware gate is NOT satisfied by this lab image.
-                        if declared_coverage || !vtd_apply_root(&map,true){
+                        if declared_coverage{line(b"BEE:VTD:FIXTURE:REJECT");finish(false);}
+                        let Some(_control)=fixture_edu_control(&map,&topology)else{
+                            line(b"BEE:EDU:CONTROL:REJECT");finish(false);
+                        };
+                        line(b"BEE:EDU:CONTROL:PASS");
+                        if !vtd_apply_root(&map,true){
                             line(b"BEE:VTD:FIXTURE:REJECT");finish(false);
                         }
                         line(b"BEE:VTD:INVALIDATE:PASS");

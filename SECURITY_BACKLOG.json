@@ -113,7 +113,10 @@
         "G05A.4c proposed: live Q35 register invalidation with TE off, exact table snapshots and CAP-derived drain flags; CI pending. Positive activation fixture, adversarial DMA and revocation remain required.",
         "G05A.4b merged b241fd3; CI 46625939816 passed (host TE protocol).",
         "G05A.4c merged cb17833; CI 46626335498 passed (live Q35 invalidation with TE off).",
-        "G05A.4d proposed: strict declared-coverage TE path wired to guest, no positive guest activation yet; explicit-scope profiles still reject. CI pending."
+        "G05A.4d proposed: strict declared-coverage TE path wired to guest, no positive guest activation yet; explicit-scope profiles still reject. CI pending.",
+        "G05A.4d PR #33 merged 2e40982, CI 46626876519 passed; strict firmware-gated guest path.",
+        "G05A.5a–f PRs #32–38 merged; #36 live fixture TE CI 46627718364 passed; #35 EDU command protocol CI 46628521786 passed; #37 fault witness CI 46627974579 passed; #38 PCI guard CI 46628460735 passed.",
+        "G05A.5g proposed: actual positive EDU DMA control before TE with pinned pages, BME cleanup, empty fault log and verified bytes. CI pending. Denial and revocation tests remain mandatory."
       ]
     },
     {
