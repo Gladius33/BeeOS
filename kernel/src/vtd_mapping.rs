@@ -349,3 +349,91 @@ mod tests{
         assert!(!p.verify(true,|a,i|if a==0x150000&&i==1{0x160003}else{read(a,i)}));
     }
 }
+
+// G05A.6d.5 — Intel VT-d architecture specification, section 9.9
+// (remapped interrupt IRTE). Narrow fixed physical xAPIC destination,
+// edge-triggered, fixed delivery; no posted interrupts, logical broadcast,
+// source masks or source-validation bypass. No live table publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct Irte { low: u64, high: u64 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum IrteError { Vector, Destination, Source, Readback }
+
+#[allow(dead_code)]
+impl Irte {
+    pub(crate) fn new(
+        sid: u16, vector: u8, destination: u8,
+        observed_sid: u16, reserved_vector: u8, allowed_apics: &[u8],
+    ) -> Result<Self, IrteError> {
+        if sid != observed_sid { return Err(IrteError::Source); }
+        if !(0x40..=0xdf).contains(&vector) || vector != reserved_vector {
+            return Err(IrteError::Vector);
+        }
+        if allowed_apics.is_empty() || allowed_apics.len() > 256 ||
+            destination == 0xff || !allowed_apics.contains(&destination) {
+            return Err(IrteError::Destination);
+        }
+        // P=1, FPD=0, DM=0, RH=0, TM=0, DLM=000, IM=0,
+        // V[23:16], xAPIC DST[47:40], SID[79:64],
+        // SQ=00 (all SID bits), SVT=01 (exact requester verification).
+        Ok(Self { low: 1 | (u64::from(vector) << 16) |
+            (u64::from(destination) << 40),
+            high: u64::from(sid) | (1 << 18) })
+    }
+    pub(crate) fn words(self, present: bool) -> (u64, u64) {
+        (if present { self.low } else { self.low & !1 }, self.high)
+    }
+    // Readback is exact: no masked reserved bits, posted mode or relaxed
+    // source validation. The caller must separately prove cache state.
+    pub(crate) fn verify(self, present: bool, words: (u64, u64))
+        -> Result<(), IrteError>
+    {
+        if words == self.words(present) { Ok(()) } else { Err(IrteError::Readback) }
+    }
+    // An unused entry has no residual destination or source data.
+    pub(crate) fn verify_empty(words: (u64,u64)) -> Result<(),IrteError> {
+        if words == (0,0) { Ok(()) } else { Err(IrteError::Readback) }
+    }
+}
+
+#[cfg(test)]
+mod irte_encoding_tests {
+    use super::*;
+    fn plan() -> Irte { Irte::new(0x28,0x51,3,0x28,0x51,&[0,3]).unwrap() }
+    #[test]
+    fn exact_xapic_layout() {
+        let p=plan();
+        assert_eq!(p.words(true),(0x0000_0300_0051_0001,0x0004_0028));
+        assert_eq!(p.words(false),(0x0000_0300_0051_0000,0x0004_0028));
+        assert_eq!(p.verify(true,p.words(true)),Ok(()));
+        assert_eq!(p.verify(false,p.words(false)),Ok(()));
+    }
+    #[test]
+    fn forged_source_and_vector_denied() {
+        assert_eq!(Irte::new(0x28,0x51,3,0x20,0x51,&[3]),Err(IrteError::Source));
+        assert_eq!(Irte::new(0x28,0x51,3,0x28,0x52,&[3]),Err(IrteError::Vector));
+        for v in [0,0x20,0x3f,0xe0,0xff] {
+            assert_eq!(Irte::new(0x28,v,3,0x28,v,&[3]),Err(IrteError::Vector));
+        }
+    }
+    #[test]
+    fn foreign_broadcast_and_unbounded_cpu_inventory_denied() {
+        for (d, allowed) in [(3,&[0u8][..]),(0xff,&[0xffu8][..]),(3,&[][..])] {
+            assert_eq!(Irte::new(0x28,0x51,d,0x28,0x51,allowed),Err(IrteError::Destination));
+        }
+        assert_eq!(Irte::new(0x28,0x51,3,0x28,0x51,&[3;257]),Err(IrteError::Destination));
+    }
+    #[test]
+    fn each_single_bit_corruption_denied() {
+        let p=plan(); let (lo,hi)=p.words(true);
+        for bit in 0..64 {
+            assert_eq!(p.verify(true,(lo^(1u64<<bit),hi)),Err(IrteError::Readback));
+            assert_eq!(p.verify(true,(lo,hi^(1u64<<bit))),Err(IrteError::Readback));
+        }
+        assert_eq!(p.verify(false,p.words(true)),Err(IrteError::Readback));
+        assert_eq!(Irte::verify_empty((0,0)),Ok(()));
+        assert_eq!(Irte::verify_empty(p.words(false)),Err(IrteError::Readback));
+    }
+}
