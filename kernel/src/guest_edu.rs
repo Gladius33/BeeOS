@@ -799,7 +799,7 @@ fn fixture_qi_activation(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         let mut r=VtdMmio(va);
         if r.read32(0x1c)!=3<<30 || r.read64(0x20)!=pages[0]{return false;}
         let mut a=vtd_root::QiActivation::new();
-        match a.enable(&mut r,pages[0],queue,1_000_000,absent){
+        match a.enable_q35(&mut r,pages[0],queue,1_000_000,absent){
             Ok(())=>a.active(),
             Err(e)=>{line(match e{
                 vtd_root::QiEnableError::Address=>b"BEE:QI:ADDRESS",
