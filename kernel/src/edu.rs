@@ -62,6 +62,17 @@ pub(crate) fn transfer_probe(r:&mut impl Registers,plan:crate::vtd_mapping::Plan
     };
     transfer_fixed(r,src,dst,dir,budget)
 }
+/// Fixed dual-laboratory peer probe; only the other pinned data frame's
+/// numerical address is permitted as the negative-test IOVA.
+pub(crate) fn transfer_dual_peer(r:&mut impl Registers,plan:&crate::vtd_mapping::DualPlan,
+    requester:usize,direction:Direction,budget:u32)->Result<(),Error>{
+    let address=plan.peer_iova(requester).ok_or(Error::Address)?;
+    let (src,dst,dir)=match direction{
+        Direction::LoadSource=>(address,BUFFER,0),
+        Direction::StoreDestination=>(BUFFER,address,TO_RAM),
+    };
+    transfer_fixed(r,src,dst,dir,budget)
+}
 fn transfer_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64,budget:u32)
     ->Result<(),Error>{
     if budget==0{return Err(Error::Timeout);}
