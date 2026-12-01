@@ -1067,7 +1067,7 @@ preempt_code_end:
 .ifndef BEE_VTD_LAB
 .set BEE_VTD_LAB,0
 .endif
-.if BEE_VTD_LAB != 0 && BEE_VTD_LAB != 1
+.if BEE_VTD_LAB != 0 && BEE_VTD_LAB != 1 && BEE_VTD_LAB != 2
 .error "invalid VT-d lab flag"
 .endif
 .global bee_vtd_fixture

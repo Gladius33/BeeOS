@@ -5,23 +5,27 @@ import sys
 CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
          ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35),
          ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 35), ("bee-dmar-bridge", 35),
-         ("bee-dmar-edu", 35), ("bee-vtd-lab", 33), ("bee-vtd-lab-wrong", 35)]
+         ("bee-dmar-edu", 35), ("bee-vtd-lab", 33), ("bee-vtd-lab-wrong", 35),
+         ("bee-vtd-dual-lab", 33), ("bee-vtd-dual-missing", 35), ("bee-dmar-dual", 35)]
 
 def run_case(name, expected):
     cpus = {"bee-smp2": "2", "bee-smp4": "4", "bee-smp-timeout": "4"}.get(name, "1")
     fixture = name in ("bee-vtd-lab", "bee-vtd-lab-wrong")
     wrong_fixture = name == "bee-vtd-lab-wrong"
-    iommu = name in ("bee-dmar", "bee-dmar-bridge", "bee-dmar-edu") or fixture
+    dual = name in ("bee-vtd-dual-lab", "bee-vtd-dual-missing")
+    iommu = name in ("bee-dmar", "bee-dmar-bridge", "bee-dmar-edu", "bee-dmar-dual") or fixture or dual
     machine = "q35,accel=tcg" if iommu else "pc,accel=tcg"
     cmd = ["qemu-system-x86_64", "-machine", machine, "-cpu", "qemu64,+nx",
            "-m", "128M", "-smp", cpus, "-display", "none", "-monitor", "none",
            "-serial", "stdio", "-no-reboot", "-no-shutdown", "-nic", "none",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel",
-           f"build/{'bee-vtd-lab' if fixture else 'bee' if iommu else name}.bin"]
+           f"build/{'bee-vtd-dual-lab' if dual else 'bee-vtd-lab' if fixture else 'bee' if iommu else name}.bin"]
     if iommu:
         cmd.extend(["-device", "intel-iommu"])
-    if name in ("bee-dmar-edu", "bee-vtd-lab"):
+    if name in ("bee-dmar-edu", "bee-vtd-lab", "bee-vtd-dual-lab", "bee-vtd-dual-missing", "bee-dmar-dual"):
         cmd.extend(["-device", "edu,addr=0x4"])
+    if name in ("bee-vtd-dual-lab", "bee-dmar-dual"):
+        cmd.extend(["-device", "edu,addr=0x5"])
     if name == "bee-dmar-bridge":
         cmd.extend(["-device", "pcie-root-port,id=rp1,bus=pcie.0,addr=0x5",
                     "-device", "pci-testdev,bus=rp1"])
@@ -34,6 +38,30 @@ def run_case(name, expected):
     log = r.stdout.decode(errors="replace")
     print(f"=== {name} ===\n{log}")
     markers = ["BEE:RUST64", "BEE:CAPS:PASS", "BEE:TRIPHYLAX:MODEL:PASS", "BEE:WX:PASS"]
+    if dual:
+        markers.extend(["BEE:MMAP:PASS", "BEE:VTD:DUAL:FLAG", "BEE:DMAR:INVENTORY:PASS",
+                        "BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:TOPOLOGY:PASS",
+                        "BEE:DMAR:PATH_AUDIT:PASS"])
+        forbidden = ["BEE:EDU:", "BEE:BOOT:PASS", "BEE:VTD:TE:PASS", "BEE:VTD:FIXTURE:",
+                     "BEE:FRAMES:PASS", "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:IRQ:PASS"]
+        if name == "bee-vtd-dual-lab":
+            markers.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
+                            "BEE:PCI:BME_RECHECK:PASS", "BEE:VTD:INVALIDATE:PASS",
+                            "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
+            forbidden.append("BEE:VTD:DUAL:REJECT")
+            ids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:PCI:BDF_ID=")]
+            if len(ids)!=7 or ids.count(0x0400123411e8)!=1 or ids.count(0x0500123411e8)!=1:
+                sys.exit(f"{name}: dual identity evidence missing")
+        else:
+            markers.append("BEE:VTD:DUAL:REJECT")
+            forbidden.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
+                              "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
+        if any(m in log for m in forbidden) or r.returncode != expected or any(log.splitlines().count(m)!=1 for m in markers) or [log.index(m) for m in markers]!=sorted(log.index(m) for m in markers):
+            sys.exit(f"{name}: dual fixture contract failed, exit={r.returncode}")
+        print(f"{name}: PASS (exit {r.returncode})")
+        return
+    if "BEE:VTD:DUAL:" in log:
+        sys.exit(f"{name}: unexpected dual fixture")
     if name == "bee-bad-mmap":
         markers.append("BEE:MMAP:REJECT")
         if any(m in log for m in ("BEE:MMAP:PASS","BEE:DMAR:ABSENT","BEE:DMAR:INVENTORY:PASS","BEE:VTD:CAPS:PASS","BEE:VTD:ROOT:PASS","BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS","BEE:ACPI:MADT:PASS","BEE:SMP:CPU_LOCAL:PASS","BEE:SMP:WORK_IPC:PASS","BEE:SMP:SCHED:PASS","BEE:SMP:FRAMES:PASS","BEE:SMP:SHOOTDOWN:PASS","BEE:SMP:REVOKE_REUSE:PASS","BEE:SMP:REVOKE_TIMEOUT:PASS","BEE:BOOT:PASS")):

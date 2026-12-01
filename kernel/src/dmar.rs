@@ -220,15 +220,24 @@ pub(crate) fn declared_requester_gate(a:&ScopeAudit,observed:usize)->Result<()>{
 /// No physical routing, alias or DMA isolation proof follows from PCI IDs.
 /// The guest caller must additionally require its immutable fixture flag.
 pub(crate) fn audit_q35_edu_fixture(a:&ScopeAudit,t:&crate::pci_topology::Topology)->Result<()>{
-    const DEVICES:[(u8,u8,u16,u16);6]=[
+    audit_q35_edu_count(a,t,false)
+}
+/// Separate two-EDU fixture; never expands the single-EDU contract.
+pub(crate) fn audit_q35_dual_edu_fixture(a:&ScopeAudit,t:&crate::pci_topology::Topology)->Result<()>{
+    audit_q35_edu_count(a,t,true)
+}
+fn audit_q35_edu_count(a:&ScopeAudit,t:&crate::pci_topology::Topology,dual:bool)->Result<()>{
+    const DEVICES:[(u8,u8,u16,u16);7]=[
         (0,0,0x8086,0x29c0),(1,0,0x1234,0x1111),(4,0,0x1234,0x11e8),
         (31,0,0x8086,0x2918),(31,2,0x8086,0x2922),(31,3,0x8086,0x2930),
+        (5,0,0x1234,0x11e8),
     ];
+    let count=if dual{7}else{6};
     if a.include_all || a.missing!=0 || a.subtrees!=0 || a.observed_unlisted!=0 ||
-        a.matched!=DEVICES.len() || t.count!=DEVICES.len() || t.buses!=1{
+        a.matched!=count || t.count!=count || t.buses!=1{
         return Err(Error::Unsupported);
     }
-    for (device,function,vendor,product) in DEVICES{
+    for &(device,function,vendor,product) in &DEVICES[..count]{
         let i=t.find(crate::pci_topology::Bdf{bus:0,device,function}).ok_or(Error::Missing)?;
         let n=t.nodes[i].ok_or(Error::Missing)?;
         if n.bridge.is_some() || n.info.vendor!=vendor || n.info.product!=product{
@@ -383,6 +392,26 @@ mod tests {
         }
         let t=crate::pci_topology::Topology::scan(|a|if a&0xffffff00==0x80002000{u32::MAX}else{edu_fixture(a)}).unwrap();
         assert!(audit_q35_edu_fixture(&edu_audit(),&t).is_err());
+    }
+    fn dual_fixture(a:u32)->u32{
+        if a&0xffffff00==0x80002800{
+            match a&255{0=>0x11e81234,4=>0,8=>0x00ff0000,12=>0,_=>panic!()}
+        }else{edu_fixture(a)}
+    }
+    #[test]fn dual_fixture_is_exact_and_disjoint_from_single(){
+        let a=ScopeAudit{matched:7,..edu_audit()};
+        let t=crate::pci_topology::Topology::scan(dual_fixture).unwrap();
+        assert_eq!(audit_q35_dual_edu_fixture(&a,&t),Ok(()));
+        assert!(audit_q35_edu_fixture(&a,&t).is_err());
+        assert!(declared_requester_gate(&a,t.count).is_err());
+        let single=crate::pci_topology::Topology::scan(edu_fixture).unwrap();
+        assert!(audit_q35_dual_edu_fixture(&edu_audit(),&single).is_err());
+        for b in [ScopeAudit{missing:1,..a},ScopeAudit{subtrees:1,..a},
+            ScopeAudit{include_all:true,..a},ScopeAudit{observed_unlisted:1,..a}]{
+            assert!(audit_q35_dual_edu_fixture(&b,&t).is_err());
+        }
+        let wrong=crate::pci_topology::Topology::scan(|v|if v==0x80002800{0x11111234}else{dual_fixture(v)}).unwrap();
+        assert!(audit_q35_dual_edu_fixture(&a,&wrong).is_err());
     }
     #[test] fn unreadable_and_overflow(){
         assert_eq!(parse(&mut |_,_|false,0,48),Err(Error::Io));
