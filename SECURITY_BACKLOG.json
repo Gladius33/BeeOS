@@ -110,7 +110,10 @@
         "CI 46625264968: host tests passed, QEMU rejected explicit scopes as designed; corrected test expectations to require exact refusal after all prior PCI witnesses and forbid continued boot. Positive catch-all guest fixture outstanding.",
         "G05A.3b.3c merged a5e42e4; CI 46625679793 passed. Q35 explicit-scope coverage refusal verified.",
         "G05A.4a merged 51e30ba; CI 46625470948 passed (host register protocol, not guest invalidation).",
-        "G05A.4c proposed: live Q35 register invalidation with TE off, exact table snapshots and CAP-derived drain flags; CI pending. Positive activation fixture, adversarial DMA and revocation remain required."
+        "G05A.4c proposed: live Q35 register invalidation with TE off, exact table snapshots and CAP-derived drain flags; CI pending. Positive activation fixture, adversarial DMA and revocation remain required.",
+        "G05A.4b merged b241fd3; CI 46625939816 passed (host TE protocol).",
+        "G05A.4c merged cb17833; CI 46626335498 passed (live Q35 invalidation with TE off).",
+        "G05A.4d proposed: strict declared-coverage TE path wired to guest, no positive guest activation yet; explicit-scope profiles still reject. CI pending."
       ]
     },
     {
