@@ -111,6 +111,39 @@ pub(crate) fn invalidate_global(regs:&mut impl Registers,root:u64,budget:u32)
     }
     Ok(InvalidationWitness{read_drain_requested:read,write_drain_requested:write})
 }
+// Translation enable is deliberately not wired into the guest yet.
+// The future sole-owner caller must prove a fixed covered laboratory profile,
+// independently read back pinned deny-all tables and never retry after an
+// uncertain TE request. This protocol does not authorize any device.
+const TE:u32=1<<31;
+const TES:u32=1<<31;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum ActivationError{Coverage,Tables,State,Invalidate(InvalidateError),Timeout}
+pub(crate) fn activate_deny_all(regs:&mut impl Registers,root:u64,budget:u32,
+    declared_coverage:bool,mut verify_tables:impl FnMut()->bool)
+    ->Result<InvalidationWitness,ActivationError>{
+    if !declared_coverage{return Err(ActivationError::Coverage);}
+    if !verify_tables(){return Err(ActivationError::Tables);}
+    let witness=invalidate_global(regs,root,budget).map_err(ActivationError::Invalidate)?;
+    if !verify_tables(){return Err(ActivationError::Tables);}
+    if regs.read32(GSTS)!=RTPS || regs.read64(ROOT_ADDR)!=root{
+        return Err(ActivationError::State);
+    }
+    // Never echo one-shot SRTP or unrelated status bits into GCMD.
+    regs.write32(GCMD,TE);
+    for _ in 0..budget{
+        let status=regs.read32(GSTS);
+        if status==RTPS|TES{
+            if regs.read64(ROOT_ADDR)!=root{return Err(ActivationError::State);}
+            if !verify_tables(){return Err(ActivationError::Tables);}
+            return Ok(witness);
+        }
+        if status!=RTPS{return Err(ActivationError::State);}
+        core::hint::spin_loop();
+    }
+    // Never clear TE, retry or reclaim tables here; caller must quarantine.
+    Err(ActivationError::Timeout)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -122,17 +155,19 @@ mod tests{
         fn write32(&mut self,o:usize,v:u32){assert_eq!(o,GCMD);self.writes+=1;self.command=v;if self.ack{self.status|=RTPS;}}
         fn write64(&mut self,o:usize,v:u64){assert_eq!(o,ROOT_ADDR);self.writes+=1;self.root=v;}
     }
-    struct InvFake{status:u32,root:u64,cap:u64,cc:u64,io:u64,fail:u8,writes:Vec<(usize,u64)>}
+    struct InvFake{status:u32,root:u64,cap:u64,cc:u64,io:u64,fail:u8,writes:Vec<(usize,u64)>,te_writes:u8}
     impl InvFake{
         fn new()->Self{Self{status:RTPS,root:0x110000,
             cap:2|(6<<8)|(47<<16)|(0x22<<24)|(3<<40)|(3<<54),
-            cc:0,io:0,fail:0,writes:Vec::new()}}
+            cc:0,io:0,fail:0,writes:Vec::new(),te_writes:0}}
     }
     impl Registers for InvFake{
         fn read32(&mut self,o:usize)->u32{match o{0=>0x10,GSTS=>self.status,_=>panic!()}}
         fn read64(&mut self,o:usize)->u64{match o{8=>self.cap,16=>0xf<<8,ROOT_ADDR=>self.root,
             CCMD=>self.cc,0xf8=>self.io,_=>panic!()}}
-        fn write32(&mut self,_:usize,_:u32){panic!()}
+        fn write32(&mut self,o:usize,v:u32){assert_eq!((o,v),(GCMD,TE));self.te_writes+=1;
+            if self.fail!=5{self.status|=TES;}if self.fail==6{self.status|=1<<26;}}
+
         fn write64(&mut self,o:usize,v:u64){
             self.writes.push((o,v));
             match o{
@@ -167,6 +202,35 @@ mod tests{
             assert_eq!(invalidate_global(&mut f,0x110000,3),Err(expected));
             assert_eq!(f.writes.len(),if mode<=2{1}else{2});
         }
+    }
+    #[test]fn deny_all_enable_requires_coverage_and_table_checks(){
+        let mut f=InvFake::new();
+        assert_eq!(activate_deny_all(&mut f,0x110000,3,false,||panic!()),Err(ActivationError::Coverage));
+        assert_eq!(activate_deny_all(&mut f,0x110000,3,true,||false),Err(ActivationError::Tables));
+        assert!(f.writes.is_empty());assert_eq!(f.te_writes,0);
+        let mut calls=0;
+        assert_eq!(activate_deny_all(&mut f,0x110000,3,true,||{calls+=1;calls==1}),Err(ActivationError::Tables));
+        assert_eq!(f.te_writes,0);
+    }
+    #[test]fn deny_all_enable_requires_ack_and_rechecks_tables(){
+        let mut f=InvFake::new();let mut calls=0;
+        assert!(activate_deny_all(&mut f,0x110000,3,true,||{calls+=1;true}).is_ok());
+        assert_eq!((f.status,f.te_writes,calls),(RTPS|TES,1,3));
+        assert_eq!(f.writes.len(),2);
+        let mut f=InvFake::new();let mut calls=0;
+        assert_eq!(activate_deny_all(&mut f,0x110000,3,true,||{calls+=1;calls<3}),Err(ActivationError::Tables));
+        assert_eq!(f.te_writes,1);
+    }
+    #[test]fn deny_all_enable_timeout_or_foreign_state_never_retries(){
+        for mode in [5,6]{
+            let mut f=InvFake::new();f.fail=mode;
+            let expected=if mode==5{ActivationError::Timeout}else{ActivationError::State};
+            assert_eq!(activate_deny_all(&mut f,0x110000,3,true,||true),Err(expected));
+            assert_eq!(f.te_writes,1);
+        }
+        let mut f=InvFake::new();f.fail=1;
+        assert_eq!(activate_deny_all(&mut f,0x110000,3,true,||true),Err(ActivationError::Invalidate(InvalidateError::Timeout)));
+        assert_eq!(f.te_writes,0);
     }
     #[test] fn exact_legacy_table_layout(){
         assert_eq!(core::mem::size_of::<Table>(),4096);
