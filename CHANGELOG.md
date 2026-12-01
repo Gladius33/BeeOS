@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G05A.6c.10
+- PR #56 merged 914d482: CI 46653620657 passed (131 host tests and two active distinct domains sharing one IOVA, backed by distinct pinned physical pages; sequential 64-byte round trips and terminal unpublication).
+- PR #57 proposes four exact cross-domain peer physical-address IOVA permission denials, CI pending.
+- Proposed independently revoke A after a fresh positive challenge, require its old IOVA faults while B remains mapped, demonstrate a fresh B round trip, then revoke B and require its old IOVA faults. No concurrent traffic, allocator reuse, physical qualification or P0 closure.
+
 ## Unreleased — G05A.6c.6
 - PR #52 dual positive controls merged, CI 46650537565 passed (127 host tests and two real emulated 64-byte round trips). PR #53 exact dual fault identity model merged, CI 46650664837 passed (127 host tests on its branch).
 - Proposed dual deny-all TE and four exact requester-specific faults, full table/canary readback and BME cleanup. CI pending; no active selective domains, physical qualification or P0 closure.
