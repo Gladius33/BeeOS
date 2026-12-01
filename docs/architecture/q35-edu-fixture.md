@@ -13,3 +13,7 @@ Résumé : banc de test Q35/EDU isolé, identité et périmètre stricts ; aucun
 ## G05A.5b — dedicated image
 
 The proposed `bee-vtd-lab.bin` is separately linked with `BEE_VTD_LAB=1`; every ordinary image explicitly links with zero. The kernel checks the immutable flag and exact identity contract, rejects missing DMAR or mismatched fixture identities, then still applies the ordinary coverage refusal. CI tests normal image on the EDU configuration (must refuse without fixture markers), exact fixture image (identity witness then refusal), and wrong fixture image without EDU (early rejection). No activation or relaxed coverage yet. CI pending. Never distribute this test-only image.
+
+## G05A.5d — isolated live TE witness
+
+PR #34 passed CI 46627189775 and merged. The separate test image now proposes invoking the actual TE sequence after immutable fixture opt-in, exact identity/scope checks and independent BME recheck. The declared catch-all gate remains false: the witness is explicitly named `FIXTURE:TE_PASS`, never `DECLARED_COVERAGE:PASS`. End the experiment immediately after verified TES/root/table readback; do not enter ordinary boot. Ordinary image on the identical EDU configuration must still reject. No DMA transfer or physical coverage proof yet. CI pending.
