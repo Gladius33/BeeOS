@@ -12,6 +12,14 @@ Separate immutable link mode 2, exact seven-function Q35 topology, explicit DMAR
 
 PR #51 merged; CI 46649900386 passed (125 host tests). Read-only BAR-pair guard verified in the host model only.
 
-## G05A.6c.4 proposed
+## G05A.6c.4 verified
 
-Two separate pairs of pinned control pages, distinct patterns, positive load/store on each exact endpoint before TE, full canaries checked after each, no other BME allowed and both BARs independently rechecked. This still does not demonstrate two active domains. CI pending.
+Two separate pairs of pinned control pages, distinct patterns, positive load/store on each exact endpoint before TE, full canaries checked after each, no other BME allowed and both BARs independently rechecked. This still does not demonstrate two active domains. PR #52 merged; CI 46650537565 passed (127 host tests, two actual 64-byte positive controls).
+
+## G05A.6c.5 verified
+
+PR #53 merged; CI 46650664837 passed (127 host tests on its branch). Exact requester-specific absent-context fault model.
+
+## G05A.6c.6 proposed
+
+Enable translation on the immutable dual fixture only, after both positive controls and independent BME verification. Keep every context absent; attempt two directions for each requester at the same fixed IOVA. Require exact fault SID, address, reason and direction, full unchanged tables/canaries and verified BME cleanup after each. CI pending. No active selective domains yet.
