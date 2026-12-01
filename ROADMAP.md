@@ -29,6 +29,8 @@ These are initial work packages, not delivery dates. Hardware qualification and 
 
 G05A.6d.1 merged ddeb331 (#66), CI 46752672863 passed (144 host tests and existing QEMU suite); conservative PCIe extended capability-chain model only. G05A.6d.2 (#67, f0926e7), CI 46752792134 passed (145 host tests and existing QEMU suite); exact requester/alias group claims bound to independently supplied observations. G05A.6d.3 (#68, 56efdaa), CI 46752737497 passed (145 host tests and existing QEMU suite); source/vector/destination and slot-bound generation lifecycle, quarantine on incomplete revocation. Both latter models reconciled on the new main, combined CI pending. No live ECAM, routing provenance, IRTE programming, interrupt delivery or physical proof; P0 remains open.
 
+G05A.6d.7 (#74, d8c0ef0), CI 46757296676 passed (167 host tests and 17 QEMU cases, live BEE:ECAM:IDENTITY_PASS on fixed Q35). G05A.6d.8 (#75, 0033a56), CI 46757303806 passed (172 host tests and existing QEMU suite): ordered IRTE publication/revocation model. G05A.6d.9 (#76, 9de56b1), CI 46757313199 passed (171 host tests and existing QEMU suite): exact QI descriptor/ring model. Combined CI pending; no live QI/IRTA, interrupt delivery or physical qualification. P0 remains open.
+
 ## Mandatory P0 follow-up
 
 [Security backlog](SECURITY_BACKLOG.json) is a persistent release gate. G04 laboratory completion does not close G04B, G04C or G05A. Before untrusted service execution or device assignment, their relevant P0 acceptance tests must pass. Do not silently drop, downgrade, or close these obligations without reproducible evidence.

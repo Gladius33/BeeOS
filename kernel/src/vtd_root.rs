@@ -436,3 +436,66 @@ mod iec_protocol_tests {
         assert!(p.quarantined());assert_eq!(b.submitted,0);
     }
 }
+
+// G05A.6d.9 — Intel VT-d 128-bit queued invalidation descriptors,
+// global IEC (type 4), wait (type 5, SW bit 6, FN bit 7).
+// Fixed 4 KiB queue with 256 descriptors, one always unused. The caller
+// independently owns pinned queue/status pages and must check QI state.
+// No live queue register access or descriptor publication in this model.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) struct QiPair {
+    pub iec:[u64;2],pub wait:[u64;2],
+    pub first:u16,pub second:u16,pub next_tail:u16,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum QiError { Address, Nonce, Pointer, Full, Readback }
+#[allow(dead_code)]
+impl QiPair {
+    pub(crate) fn new(queue:u64,status:u64,nonce:u32,head:u16,tail:u16)->Result<Self,QiError>{
+        if queue&4095!=0 || !(0x100000..0x200000).contains(&queue) ||
+            status&3!=0 || !(0x100000..=0x1ffffc).contains(&status) ||
+            status&!4095==queue{return Err(QiError::Address);}
+        if nonce==0{return Err(QiError::Nonce);}
+        if head>=4096 || tail>=4096 || head&15!=0 || tail&15!=0{return Err(QiError::Pointer);}
+        let next=|p:u16|(p+16)&4095;
+        let second=next(tail);let next_tail=next(second);
+        if second==head || next_tail==head{return Err(QiError::Full);}
+        Ok(Self{iec:[4,0],wait:[(u64::from(nonce)<<32)|(1<<7)|(1<<6)|5,status],
+            first:tail,second,next_tail})
+    }
+    pub(crate) fn verify(&self,first:[u64;2],second:[u64;2])->Result<(),QiError>{
+        if first==self.iec && second==self.wait{Ok(())}else{Err(QiError::Readback)}
+    }
+}
+#[cfg(test)]
+mod qi_pair_tests{
+    use super::*;
+    #[test]fn exact_descriptor_encoding(){
+        let p=QiPair::new(0x110000,0x120004,0x12345678,0,0).unwrap();
+        assert_eq!(p.iec,[4,0]);assert_eq!(p.wait,[0x12345678000000c5,0x120004]);
+        assert_eq!((p.first,p.second,p.next_tail),(0,16,32));
+        assert_eq!(p.verify(p.iec,p.wait),Ok(()));
+    }
+    #[test]fn wrap_and_full_ring(){
+        let p=QiPair::new(0x110000,0x120000,1,32,4080).unwrap();
+        assert_eq!((p.first,p.second,p.next_tail),(4080,0,16));
+        for h in [0,16]{assert_eq!(QiPair::new(0x110000,0x120000,1,h,4080),Err(QiError::Full));}
+        assert_eq!(QiPair::new(0x110000,0x120000,1,0,4070),Err(QiError::Pointer));
+    }
+    #[test]fn pinned_disjoint_addresses_and_nonce(){
+        for (q,s) in [(0x110001,0x120000),(0x110000,0x110ffc),(0x110000,0x120002),(0x200000,0x120000),(0x110000,0x200000)]{
+            assert_eq!(QiPair::new(q,s,1,0,0),Err(QiError::Address));
+        }
+        assert_eq!(QiPair::new(0x110000,0x120000,0,0,0),Err(QiError::Nonce));
+    }
+    #[test]fn all_single_bit_descriptor_corruptions_rejected(){
+        let p=QiPair::new(0x110000,0x120000,7,0,0).unwrap();
+        for word in 0..4{for bit in 0..64{
+            let mut a=p.iec;let mut b=p.wait;
+            if word<2{a[word]^=1u64<<bit;}else{b[word-2]^=1u64<<bit;}
+            assert_eq!(p.verify(a,b),Err(QiError::Readback));
+        }}
+    }
+}

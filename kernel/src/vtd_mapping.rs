@@ -437,3 +437,117 @@ mod irte_encoding_tests {
         assert_eq!(Irte::verify_empty(p.words(false)),Err(IrteError::Readback));
     }
 }
+
+// G05A.6d.8 — serialized IRTE publication model. Sole monitor ownership,
+// endpoint masked and drained, pinned table, CPU cache visibility and
+// global IEC completion are backend obligations. Not live IRTA activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum IrPublishError { State, Mask, Readback, Sync, Invalidate }
+#[allow(dead_code)]
+pub(crate) trait IrTableAccess {
+    fn masked_and_owned(&mut self, slot:u16)->bool;
+    fn read_entry(&mut self, slot:u16)->Option<(u64,u64)>;
+    fn write_word(&mut self, slot:u16, high:bool, value:u64)->bool;
+    fn synchronize(&mut self)->bool;
+    fn invalidate_iec(&mut self)->bool;
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+enum IrPublishState { Empty, Present(Irte), Quarantined }
+#[allow(dead_code)]
+pub(crate) struct IrPublication { slot:u16, state:IrPublishState }
+#[allow(dead_code)]
+impl IrPublication {
+    pub(crate) fn new(slot:u16,entries:u32)->Option<Self>{
+        if entries<2 || entries>65536 || !entries.is_power_of_two() || u32::from(slot)>=entries{return None;}
+        Some(Self{slot,state:IrPublishState::Empty})
+    }
+    pub(crate) fn publish(&mut self, p:Irte, b:&mut impl IrTableAccess)->Result<(),IrPublishError>{
+        if self.state!=IrPublishState::Empty{return Err(IrPublishError::State);}
+        let r=self.publish_inner(p,b);
+        self.state=if r.is_ok(){IrPublishState::Present(p)}else{IrPublishState::Quarantined};
+        r
+    }
+    fn publish_inner(&self,p:Irte,b:&mut impl IrTableAccess)->Result<(),IrPublishError>{
+        let s=self.slot;
+        if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        if b.read_entry(s)!=Some((0,0)){return Err(IrPublishError::Readback);}
+        let (lo,hi)=p.words(false);
+        if !b.write_word(s,true,hi)||!b.write_word(s,false,lo)||!b.synchronize(){
+            return Err(IrPublishError::Sync);}
+        if b.read_entry(s)!=Some((lo,hi)){return Err(IrPublishError::Readback);}
+        if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        if !b.write_word(s,false,lo|1)||!b.synchronize(){return Err(IrPublishError::Sync);}
+        if !b.invalidate_iec(){return Err(IrPublishError::Invalidate);}
+        if b.read_entry(s)!=Some(p.words(true)){return Err(IrPublishError::Readback);}
+        if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        Ok(())
+    }
+    pub(crate) fn revoke(&mut self,b:&mut impl IrTableAccess)->Result<(),IrPublishError>{
+        let IrPublishState::Present(p)=self.state else{return Err(IrPublishError::State);};
+        let r=self.revoke_inner(p,b);
+        self.state=if r.is_ok(){IrPublishState::Empty}else{IrPublishState::Quarantined};
+        r
+    }
+    fn revoke_inner(&self,p:Irte,b:&mut impl IrTableAccess)->Result<(),IrPublishError>{
+        let s=self.slot;
+        if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        if b.read_entry(s)!=Some(p.words(true)){return Err(IrPublishError::Readback);}
+        let (lo,hi)=p.words(false);
+        if !b.write_word(s,false,lo)||!b.synchronize(){return Err(IrPublishError::Sync);}
+        if b.read_entry(s)!=Some((lo,hi)){return Err(IrPublishError::Readback);}
+        if !b.invalidate_iec(){return Err(IrPublishError::Invalidate);}
+        if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        if !b.write_word(s,true,0)||!b.write_word(s,false,0)||!b.synchronize(){return Err(IrPublishError::Sync);}
+        if b.read_entry(s)!=Some((0,0)){return Err(IrPublishError::Readback);}
+        if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod ir_publication_tests {
+    use super::*;
+    struct Fake{words:(u64,u64),log:Vec<u8>,masked:bool,ack:bool,sync:bool}
+    impl Fake{fn new()->Self{Self{words:(0,0),log:Vec::new(),masked:true,ack:true,sync:true}}}
+    impl IrTableAccess for Fake{
+        fn masked_and_owned(&mut self,_:u16)->bool{self.masked}
+        fn read_entry(&mut self,_:u16)->Option<(u64,u64)>{Some(self.words)}
+        fn write_word(&mut self,_:u16,high:bool,v:u64)->bool{
+            if high{self.words.1=v;self.log.push(1)}else{self.words.0=v;self.log.push(if v&1!=0{3}else{2})}true
+        }
+        fn synchronize(&mut self)->bool{self.log.push(4);self.sync}
+        fn invalidate_iec(&mut self)->bool{self.log.push(5);self.ack}
+    }
+    fn plan()->Irte{Irte::new(0x20,0x50,1,0x20,0x50,&[1]).unwrap()}
+    #[test]fn present_last_absent_first_and_reuse(){
+        let mut p=IrPublication::new(1,2).unwrap();let mut b=Fake::new();
+        assert_eq!(p.publish(plan(),&mut b),Ok(()));assert_eq!(b.log,[1,2,4,3,4,5]);
+        b.log.clear();assert_eq!(p.revoke(&mut b),Ok(()));assert_eq!(b.log,[2,4,5,1,2,4]);
+        assert_eq!(b.words,(0,0));assert_eq!(p.publish(plan(),&mut b),Ok(()));
+    }
+    #[test]fn failure_quarantines_even_after_late_ack(){
+        let mut p=IrPublication::new(0,2).unwrap();let mut b=Fake::new();b.ack=false;
+        assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::Invalidate));b.ack=true;
+        assert_eq!(p.revoke(&mut b),Err(IrPublishError::State));assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::State));
+    }
+    #[test]fn reject_foreign_entry_and_unmasked_endpoint(){
+        for masked in [false,true]{
+            let mut p=IrPublication::new(0,2).unwrap();let mut b=Fake::new();b.masked=masked;b.words=(1,0);
+            assert_eq!(p.publish(plan(),&mut b),Err(if masked{IrPublishError::Readback}else{IrPublishError::Mask}));
+            assert!(b.log.is_empty());
+        }
+    }
+    #[test]fn revoke_timeout_does_not_scrub_or_reuse(){
+        let mut p=IrPublication::new(0,2).unwrap();let mut b=Fake::new();p.publish(plan(),&mut b).unwrap();
+        b.ack=false;b.log.clear();assert_eq!(p.revoke(&mut b),Err(IrPublishError::Invalidate));
+        assert_eq!(b.log,[2,4,5]);assert_ne!(b.words,(0,0));
+        assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::State));
+    }
+    #[test]fn bounds_and_sync_failure(){
+        assert!(IrPublication::new(2,2).is_none());assert!(IrPublication::new(0,3).is_none());
+        let mut p=IrPublication::new(0,2).unwrap();let mut b=Fake::new();b.sync=false;
+        assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::Sync));assert_eq!(b.words.0&1,0);
+        assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::State));
+    }
+}
