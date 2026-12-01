@@ -120,6 +120,47 @@ pub(crate) fn disable_bus_master(
     if read(id_addr)!=id || read(cmd_addr) as u16!=target{return Err(Error::Invalid);}
     Ok(before!=target)
 }
+/// Narrow EDU BAR0 witness for the separately linked Q35 fixture only.
+/// The caller must additionally verify the entire 1 MiB aperture is outside
+/// usable RAM and map only the first 4 KiB via a private UC window.
+pub(crate) fn edu_bar(node:Node,mut read:impl FnMut(u32)->u32)->Result<u64,Error>{
+    if node.bdf!=(Bdf{bus:0,device:4,function:0}) || node.bridge.is_some() ||
+       node.info.vendor!=0x1234 || node.info.product!=0x11e8 || node.info.header&0x7f!=0{
+        return Err(Error::Invalid);
+    }
+    let id=address(node.bdf,0).ok_or(Error::Invalid)?;
+    let cmd=address(node.bdf,4).ok_or(Error::Invalid)?;
+    let bar=address(node.bdf,0x10).ok_or(Error::Invalid)?;
+    if read(id)!=0x11e81234{return Err(Error::Missing);}
+    let command=read(cmd) as u16;
+    if command!=node.info.command&!4 || command&2==0 || command==u16::MAX{
+        return Err(Error::Invalid);
+    }
+    let raw=read(bar);
+    // EDU has one 32-bit non-prefetchable memory BAR of fixed 1 MiB size.
+    if raw&0x000fffff!=0 || !(0xc0000000..=0xfeb00000).contains(&raw){
+        return Err(Error::Invalid);
+    }
+    if read(id)!=0x11e81234 || read(cmd) as u16!=command || read(bar)!=raw{
+        return Err(Error::Invalid);
+    }
+    Ok(u64::from(raw))
+}
+/// Enable only EDU BME for the bounded fixture experiment; never use as a
+/// general device assignment API. Caller owns the latch, verified the BAR
+/// aperture and dedicated pages, and MUST disable/read back BME on exit.
+pub(crate) fn enable_edu_bus_master(node:Node,expected_bar:u64,
+    mut read:impl FnMut(u32)->u32,mut write_command:impl FnMut(u32,u16))->Result<(),Error>{
+    if edu_bar(node,&mut read)?!=expected_bar{return Err(Error::Invalid);}
+    let id=address(node.bdf,0).ok_or(Error::Invalid)?;
+    let cmd=address(node.bdf,4).ok_or(Error::Invalid)?;
+    let bar=address(node.bdf,0x10).ok_or(Error::Invalid)?;
+    let target=node.info.command|4;
+    write_command(cmd,target);
+    if read(id)!=0x11e81234 || read(cmd) as u16!=target ||
+        u64::from(read(bar))!=expected_bar{return Err(Error::Invalid);}
+    Ok(())
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -193,6 +234,37 @@ mod tests{
         let t=Topology::scan(fixture).unwrap();
         assert!(t.verify_disabled(|a|if a==0x80000818{0x00040200}else{disabled_fixture(a)}).is_err());
         assert!(t.verify_disabled(|a|if a==0x80032004{2}else{disabled_fixture(a)}).is_err());
+    }
+    fn edu_node()->Node{
+        Node{bdf:Bdf{bus:0,device:4,function:0},bridge:None,
+            info:pci::Function{device:4,function:0,vendor:0x1234,product:0x11e8,command:0x107,header:0,class:0xff}}
+    }
+    #[test]fn edu_bar_and_command_guard(){
+        use core::cell::Cell;
+        let command=Cell::new(0x103u16);
+        let read=|a|match a&255{0=>0x11e81234,4=>0xabcd0000|u32::from(command.get()),0x10=>0xfeb00000,_=>panic!()};
+        assert_eq!(edu_bar(edu_node(),read),Ok(0xfeb00000));
+        assert_eq!(enable_edu_bus_master(edu_node(),0xfeb00000,read,|a,v|{
+            assert_eq!(a&255,4);command.set(v);
+        }),Ok(()));
+        assert_eq!(command.get(),0x107);
+        assert_eq!(disable_bus_master(edu_node(),read,|_,v|command.set(v)),Ok(true));
+        assert_eq!(command.get(),0x103);
+    }
+    #[test]fn edu_bar_rejects_bad_apertures_and_identity_without_writes(){
+        for raw in [0,0x100000,0xfed00000,0xfeb01000,0xfeb00004,0xffffffff]{
+            let read=|a|match a&255{0=>0x11e81234,4=>0x103,0x10=>raw,_=>panic!()};
+            assert!(enable_edu_bus_master(edu_node(),u64::from(raw),read,|_,_|panic!()).is_err());
+        }
+        let read=|a|match a&255{0=>0x11e81234,4=>0x107,0x10=>0xfeb00000,_=>panic!()};
+        assert!(enable_edu_bus_master(edu_node(),0xfeb00000,read,|_,_|panic!()).is_err());
+        let mut n=edu_node();n.bdf.device=5;
+        assert!(edu_bar(n,|_|panic!()).is_err());
+    }
+    #[test]fn edu_bme_readback_failure_rejected(){
+        let read=|a|match a&255{0=>0x11e81234,4=>0x103,0x10=>0xfeb00000,_=>panic!()};
+        assert_eq!(enable_edu_bus_master(edu_node(),0xfeb00000,read,|_,_|{}),Err(Error::Invalid));
+        assert!(enable_edu_bus_master(edu_node(),0xfea00000,read,|_,_|panic!()).is_err());
     }
     #[test]fn bdf_address(){
         assert_eq!(address(Bdf{bus:3,device:4,function:7},252),Some(0x800327fc));
