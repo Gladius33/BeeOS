@@ -10,6 +10,8 @@ impl Rights{fn bits(self)->u64{match self{Self::Read=>1,Self::Write=>2,Self::Rea
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Error{Address,Capability}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Probe{Lower,Upper,Table(usize)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) struct Plan{pages:[u64;6],rights:Rights}
 impl Plan{
     // Page roles: root, context, L3, L2, L1, dedicated data frame.
@@ -21,6 +23,15 @@ impl Plan{
             }
         }
         Ok(Self{pages,rights})
+    }
+    /// Only the two adjacent IOVAs and the five pinned table addresses.
+    /// No arbitrary caller-controlled DMA address is accepted.
+    pub(crate) fn probe_iova(&self,probe:Probe)->Option<u64>{
+        match probe{
+            Probe::Lower=>Some(IOVA-4096),Probe::Upper=>Some(IOVA+4096),
+            Probe::Table(i) if i<5=>Some(self.pages[i]),
+            Probe::Table(_)=>None,
+        }
     }
     /// Exact expected words. The context remains absent until deliberately
     /// published; after clearing it, leave all other pages pinned.
@@ -60,6 +71,14 @@ mod tests{
             assert_eq!((0..512).filter(|&i|p.word(1,i,false)!=Some(0)).count(),0);
             assert!(p.word(5,0,true).is_none());
         }
+    }
+    #[test]fn probe_addresses_are_bounded_and_never_granted(){
+        let p=Plan::new(pages(),Rights::ReadWrite,2,39,256).unwrap();
+        assert_eq!(p.probe_iova(Probe::Lower),Some(IOVA-4096));
+        assert_eq!(p.probe_iova(Probe::Upper),Some(IOVA+4096));
+        for i in 0..5{assert_eq!(p.probe_iova(Probe::Table(i)),Some(pages()[i]));}
+        assert_eq!(p.probe_iova(Probe::Table(5)),None);
+        assert_eq!(p.probe_iova(Probe::Table(usize::MAX)),None);
     }
     #[test]fn alias_and_unsupported_width_denied(){
         for i in 0..6{let mut a=pages();a[i]=0;assert!(Plan::new(a,Rights::Read,2,39,256).is_err());}
