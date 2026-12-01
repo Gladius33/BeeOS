@@ -108,12 +108,134 @@ impl DualPlan{
             (0..512).all(|i|self.word(t,i,mask)==Some(read(self.pages[t],i))))
     }
 }
+/// Trusted monitor-only table access contract. The caller must enforce
+/// exclusive ownership, permanent pinning, verified physical identity and
+/// requester quiescence. These methods do not establish those properties.
+#[allow(dead_code)]
+pub(crate) trait DualTableAccess{
+    fn read(&mut self,pa:u64,index:usize)->u64;
+    fn write(&mut self,pa:u64,index:usize,value:u64);
+    /// Publish CPU writes before any present bit or invalidation request.
+    fn synchronize(&mut self)->bool;
+    /// Acknowledge context-cache and IOTLB invalidation with TE still enabled.
+    fn invalidate(&mut self)->bool;
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum PublishError{State,Readback,Synchronize,Invalidate}
+#[allow(dead_code)]
+impl DualPlan{
+    /// Prepare six lower tables only after an exact deny-all root/context
+    /// and six previously zero pages have been checked. No context publication.
+    /// On any error the entire allocation stays pinned and must be quarantined.
+    pub(crate) fn prepare(&self,a:&mut impl DualTableAccess)->Result<(),PublishError>{
+        for i in 0..512{
+            if Some(a.read(self.pages[0],i))!=self.word(0,i,0) || a.read(self.pages[1],i)!=0 ||
+                [2,3,4,6,7,8].iter().any(|&t|a.read(self.pages[t],i)!=0){
+                return Err(PublishError::State);
+            }
+        }
+        // Leaf first; no requester context can reference these tables yet.
+        for t in [4,3,2,8,7,6]{
+            for i in 0..512{a.write(self.pages[t],i,self.word(t,i,0).ok_or(PublishError::State)?);}
+        }
+        if !a.synchronize(){return Err(PublishError::Synchronize);}
+        if !self.verify(0,|p,i|a.read(p,i)){return Err(PublishError::Readback);}
+        Ok(())
+    }
+    /// Exactly one context changes. Present is published last and removed
+    /// first. The peer context and every lower-table word must stay unchanged.
+    /// All failures are terminal to the caller; no retry/rollback/reuse.
+    pub(crate) fn transition(&self,a:&mut impl DualTableAccess,from:u8,to:u8)->Result<(),PublishError>{
+        if from&!3!=0 || to&!3!=0 || (from^to).count_ones()!=1 ||
+            !self.verify(from,|p,i|a.read(p,i)){return Err(PublishError::State);}
+        let d=(from^to).trailing_zeros() as usize;
+        let lo=2*(0x20+8*d);
+        let hi=lo+1;
+        let context=self.pages[1];
+        let (first,second)=if to&(1<<d)!=0{(hi,lo)}else{(lo,hi)};
+        a.write(context,first,self.word(1,first,to).ok_or(PublishError::State)?);
+        if !a.synchronize(){return Err(PublishError::Synchronize);}
+        a.write(context,second,self.word(1,second,to).ok_or(PublishError::State)?);
+        if !a.synchronize(){return Err(PublishError::Synchronize);}
+        if !self.verify(to,|p,i|a.read(p,i)){return Err(PublishError::Readback);}
+        if !a.invalidate(){return Err(PublishError::Invalidate);}
+        if !self.verify(to,|p,i|a.read(p,i)){return Err(PublishError::Readback);}
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
     fn pages()->[u64;6]{[0x110000,0x120000,0x130000,0x140000,0x150000,0x160000]}
     fn dual_pages()->[u64;10]{[0x110000,0x111000,0x112000,0x113000,0x114000,0x115000,
         0x116000,0x117000,0x118000,0x119000]}
+    struct TableFake{
+        pages:[u64;10],words:[[u64;512];10],
+        events:Vec<(u8,usize,usize,u64)>,fail_sync:bool,fail_inv:bool,corrupt_after_inv:bool,
+    }
+    impl TableFake{
+        fn new()->Self{
+            let pages=dual_pages();
+            let mut s=Self{pages,words:[[0;512];10],events:Vec::new(),fail_sync:false,fail_inv:false,corrupt_after_inv:false};
+            s.words[0][0]=pages[1]|1;s
+        }
+        fn role(&self,p:u64)->usize{self.pages.iter().position(|&a|a==p).unwrap()}
+    }
+    impl DualTableAccess for TableFake{
+        fn read(&mut self,p:u64,i:usize)->u64{self.words[self.role(p)][i]}
+        fn write(&mut self,p:u64,i:usize,v:u64){
+            let t=self.role(p);assert!(t!=0 && t!=5 && t!=9);
+            self.words[t][i]=v;self.events.push((0,t,i,v));
+        }
+        fn synchronize(&mut self)->bool{self.events.push((1,0,0,0));!self.fail_sync}
+        fn invalidate(&mut self)->bool{
+            self.events.push((2,0,0,0));
+            if self.corrupt_after_inv{self.words[8][0]^=4096;}
+            !self.fail_inv
+        }
+    }
+    #[test]fn dual_publication_orders_present_bits_and_preserves_peer(){
+        let mut a=TableFake::new();
+        let p=DualPlan::new(a.pages,[Rights::ReadWrite;2],2,39,256).unwrap();
+        assert_eq!(p.prepare(&mut a),Ok(()));
+        assert_eq!(a.events.first().unwrap().1,4);
+        assert!(p.verify(0,|pa,i|a.read(pa,i)));
+        a.events.clear();
+        assert_eq!(p.transition(&mut a,0,1),Ok(()));
+        assert_eq!(a.events,vec![(0,1,65,0x101),(1,0,0,0),(0,1,64,a.pages[2]|1),(1,0,0,0),(2,0,0,0)]);
+        assert_eq!(p.transition(&mut a,1,3),Ok(()));
+        a.events.clear();
+        assert_eq!(p.transition(&mut a,3,2),Ok(()));
+        assert_eq!(a.events,vec![(0,1,64,0),(1,0,0,0),(0,1,65,0),(1,0,0,0),(2,0,0,0)]);
+        assert!(p.verify(2,|pa,i|a.read(pa,i)));
+        assert_eq!(p.transition(&mut a,2,0),Ok(()));
+    }
+    #[test]fn dual_publication_rejects_bad_state_before_writes(){
+        let mut a=TableFake::new();
+        let p=DualPlan::new(a.pages,[Rights::ReadWrite;2],2,39,256).unwrap();
+        a.words[4][1]=3;
+        assert_eq!(p.prepare(&mut a),Err(PublishError::State));assert!(a.events.is_empty());
+        a.words[4][1]=0;
+        assert_eq!(p.prepare(&mut a),Ok(()));a.events.clear();
+        for (from,to) in [(0,0),(0,3),(0,4),(1,3)]{
+            assert_eq!(p.transition(&mut a,from,to),Err(PublishError::State));assert!(a.events.is_empty());
+        }
+    }
+    #[test]fn dual_publication_fails_closed_without_rollback(){
+        for mode in 0..3{
+            let mut a=TableFake::new();
+            let p=DualPlan::new(a.pages,[Rights::ReadWrite;2],2,39,256).unwrap();
+            assert!(p.prepare(&mut a).is_ok());a.events.clear();
+            a.fail_sync=mode==0;a.fail_inv=mode==1;a.corrupt_after_inv=mode==2;
+            let want=match mode{0=>PublishError::Synchronize,1=>PublishError::Invalidate,_=>PublishError::Readback};
+            assert_eq!(p.transition(&mut a,0,1),Err(want));
+            assert_eq!(a.events.len(),if mode==0{2}else{5});
+            // No second present-bit write on failed first synchronization;
+            // otherwise the allocation remains pinned in its uncertain state.
+            assert_eq!(a.words[1][64]!=0,mode!=0);
+        }
+    }
     #[test]fn distinct_requesters_domains_and_same_iova_backed_by_distinct_frames(){
         let a=dual_pages();
         let p=DualPlan::new(a,[Rights::Read,Rights::Write],2,39,256).unwrap();
