@@ -334,29 +334,55 @@ fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
     let wo=old.with_rights(Rights::Write);
     let pattern=|i:usize|edu_pattern(i)^0x9246_1ab3_5678_def0;
     let source_ok=|| (0..512).all(|i|read(f.source as u64,i)==edu_pattern(i));
-    if !publish(old,ro){return false;}
+    if !publish(old,ro){line(b"BEE:EDU:RIGHTS_RO_PUBLISH_REJECT");return false;}
+    line(b"BEE:EDU:RIGHTS_RO_PUBLISHED");
     unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),pattern(i));}}
     if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
         !stable() || !ro.verify(true,read) || !source_ok() ||
-        !(0..512).all(|i|read(pages[5],i)==pattern(i)){return false;}
+        !(0..512).all(|i|read(pages[5],i)==pattern(i)){
+        line(b"BEE:EDU:RIGHTS_RO_LOAD_REJECT");return false;}
+    line(b"BEE:EDU:RIGHTS_RO_LOAD_DONE");
     unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
-    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
-        fixture_mmio(map,vtd::LAB_BASE,4096,|va|
-            vtd_fault::take_edu_rights_denial(&mut VtdMmio(va),ro,vtd_fault::Direction::Write,1_000_000).is_ok())!=Some(true) ||
-        !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false) ||
-        !unpublish(ro){return false;}
+    let permission_fault=|plan:vtd_mapping::Plan,dir:vtd_fault::Direction|->bool{
+        fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+            let mut r=VtdMmio(va);
+            let result=vtd_fault::take_edu_rights_denial(&mut r,plan,dir,1_000_000);
+            if let Err(e)=result{
+                line(match e{
+                    vtd_fault::Error::Profile=>b"BEE:EDU:RIGHTS_FAULT_PROFILE",
+                    vtd_fault::Error::State=>b"BEE:EDU:RIGHTS_FAULT_STATE",
+                    vtd_fault::Error::Foreign=>b"BEE:EDU:RIGHTS_FAULT_FOREIGN",
+                    vtd_fault::Error::Overflow=>b"BEE:EDU:RIGHTS_FAULT_OVERFLOW",
+                    vtd_fault::Error::Unstable=>b"BEE:EDU:RIGHTS_FAULT_UNSTABLE",
+                    vtd_fault::Error::Timeout=>b"BEE:EDU:RIGHTS_FAULT_TIMEOUT",
+                    vtd_fault::Error::Clear=>b"BEE:EDU:RIGHTS_FAULT_CLEAR",
+                });
+                if let Ok(Some((low,high)))=vtd_fault::diagnostic(&mut r){
+                    vtd_hex(b"BEE:EDU:RIGHTS_FAULT_LOW=",low);vtd_hex(b"BEE:EDU:RIGHTS_FAULT_HIGH=",high);
+                }
+            }
+            result.is_ok()
+        })==Some(true)
+    };
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore){
+        line(b"BEE:EDU:RIGHTS_RO_STORE_COMMAND_REJECT");return false;}
+    if !permission_fault(ro,vtd_fault::Direction::Write){return false;}
+    if !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false){
+        line(b"BEE:EDU:RIGHTS_RO_CANARY_REJECT");return false;}
+    if !unpublish(ro){line(b"BEE:EDU:RIGHTS_RO_UNPUBLISH_REJECT");return false;}
     line(b"BEE:EDU:READ_ONLY_WRITE_DENIED");
-    if !publish(ro,wo){return false;}
+    if !publish(ro,wo){line(b"BEE:EDU:RIGHTS_WO_PUBLISH_REJECT");return false;}
     // The device SRAM must still hold the fresh pattern loaded under RO.
     // The subsequent successful WO store proves the earlier RO load.
     if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
         !stable() || !wo.verify(true,read) || !source_ok() ||
-        !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}){return false;}
+        !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}){
+        line(b"BEE:EDU:RIGHTS_WO_STORE_REJECT");return false;}
     line(b"BEE:EDU:READ_ONLY_LOAD_PASS");
     line(b"BEE:EDU:WRITE_ONLY_STORE_PASS");
-    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
-        fixture_mmio(map,vtd::LAB_BASE,4096,|va|
-            vtd_fault::take_edu_rights_denial(&mut VtdMmio(va),wo,vtd_fault::Direction::Read,1_000_000).is_ok())!=Some(true) ||
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad){
+        line(b"BEE:EDU:RIGHTS_WO_LOAD_COMMAND_REJECT");return false;}
+    if !permission_fault(wo,vtd_fault::Direction::Read) ||
         !stable() || !wo.verify(true,read) || !source_ok() ||
         !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}) ||
         !unpublish(wo){return false;}
