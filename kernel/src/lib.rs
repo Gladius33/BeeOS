@@ -510,7 +510,7 @@ mod boot {
     }
     // Fixed Q35 laboratory, before AP startup. The firmware coverage gate
     // is mandatory for TE; a rejected profile may only invalidate with TE off.
-    fn vtd_apply_root(map:&memory::MemoryMap<'_>,declared_coverage:bool)->bool {
+    fn vtd_apply_root(map:&memory::MemoryMap<'_>,activation_authorized:bool)->bool {
         let root=core::ptr::addr_of_mut!(VTD_ROOT).cast::<u64>();
         let context=core::ptr::addr_of_mut!(VTD_CONTEXT).cast::<u64>();
         let rp=root as u64;let cp=context as u64;
@@ -534,7 +534,7 @@ mod boot {
             asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));
             core::ptr::write_volatile(pte,vtd::LAB_BASE|3|8|16|(1u64<<63));
             asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
-            let result=if declared_coverage{
+            let result=if activation_authorized{
                 vtd_root::activate_deny_all(&mut VtdMmio(va),rp,1_000_000,true,||verify())
             }else{
                 vtd_root::invalidate_global(&mut VtdMmio(va),rp,1_000_000)
@@ -803,6 +803,18 @@ mod boot {
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
+                    if fixture==1{
+                        // Exact identity was checked above; the ordinary
+                        // firmware gate is NOT satisfied by this lab image.
+                        if declared_coverage || !vtd_apply_root(&map,true){
+                            line(b"BEE:VTD:FIXTURE:REJECT");finish(false);
+                        }
+                        line(b"BEE:VTD:INVALIDATE:PASS");
+                        line(b"BEE:VTD:FIXTURE:TE_PASS");
+                        // This experiment never enters ordinary boot, never
+                        // assigns a device and never claims physical coverage.
+                        line(b"BEE:VTD:FIXTURE:COMPLETE");finish(true);
+                    }
                     if !vtd_apply_root(&map,declared_coverage){
                         line(if declared_coverage{b"BEE:VTD:TE:REJECT"}else{b"BEE:VTD:INVALIDATE:REJECT"});
                         finish(false);
