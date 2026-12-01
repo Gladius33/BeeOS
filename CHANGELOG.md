@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — G05A.3b.2b (partial)
+- Add bounded segment-zero PCI topology (32 buses, 128 functions), validate bridge primary/secondary/subordinate windows and reject overlaps, unsupported headers and capacity overflow.
+- Resolve multi-hop DMAR endpoint and subhierarchy paths against observed PCI nodes; report missing, duplicate and unlisted evidence; interrupt scopes remain distinct. No requester authorization or coverage proof.
+- Six host tests and an additional Q35 guest with a PCIe root port and downstream test device, requiring actual secondary-bus observation. Preserve ten previous boots and mandatory COVERAGE:UNPROVEN. CI pending.
+- G05A.3b.2a merged in PR #24; CI 46587373013 passed.
+
 ## Unreleased — G05A.3b.2a (partial)
 - Correlate direct bus-zero DMAR endpoint scopes with observed PCI functions; reject duplicate endpoints and unsupported paths in the diagnostic parser. Interrupt scopes do not establish DMA coverage.
 - Three host tests; guest reports matching and absent endpoints or unsupported topology. Coverage remains explicitly unproven; translation stays disabled. CI pending.
