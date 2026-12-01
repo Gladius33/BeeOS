@@ -5,7 +5,7 @@ import sys
 CASES = [("bee", 33), ("bee-ro", 67), ("bee-nx", 69),
          ("bee-null", 71), ("bee-rodata", 73), ("bee-bad-mmap", 35),
          ("bee-smp2", 33), ("bee-smp4", 33), ("bee-smp-timeout", 35), ("bee-dmar", 35), ("bee-dmar-bridge", 35),
-         ("bee-dmar-edu", 35), ("bee-vtd-lab", 35), ("bee-vtd-lab-wrong", 35)]
+         ("bee-dmar-edu", 35), ("bee-vtd-lab", 33), ("bee-vtd-lab-wrong", 35)]
 
 def run_case(name, expected):
     cpus = {"bee-smp2": "2", "bee-smp4": "4", "bee-smp-timeout": "4"}.get(name, "1")
@@ -45,6 +45,20 @@ def run_case(name, expected):
         if any(m in log for m in ("BEE:VTD:FIXTURE:IDENTITY_PASS", "BEE:PCI:BME:PASS",
                                   "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:TE:PASS", "BEE:BOOT:PASS")):
             sys.exit(f"{name}: wrong fixture advanced")
+    elif fixture:
+        markers.extend(["BEE:MMAP:PASS", "BEE:VTD:FIXTURE:FLAG", "BEE:DMAR:INVENTORY:PASS",
+                        "BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:TOPOLOGY:PASS",
+                        "BEE:DMAR:PATH_AUDIT:PASS", "BEE:VTD:FIXTURE:IDENTITY_PASS",
+                        "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS",
+                        "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:FIXTURE:TE_PASS",
+                        "BEE:VTD:FIXTURE:COMPLETE"])
+        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
+                     "BEE:DMAR:DECLARED_COVERAGE:REJECT", "BEE:VTD:TE:PASS",
+                     "BEE:VTD:TE:REJECT", "BEE:VTD:INVALIDATE:REJECT",
+                     "BEE:DMA:ASSIGNMENT:DISABLED", "BEE:FRAMES:PASS", "BEE:IRQ:PASS",
+                     "BEE:RING3:PASS", "BEE:BOOT:PASS")
+        if any(m in log for m in forbidden):
+            sys.exit(f"{name}: isolated TE fixture escaped its contract")
     elif iommu:
         # QEMU emits explicit PCI scopes, not INCLUDE_PCI_ALL. Prove the
         # strict coverage gate stops execution after the full PCI checks.
