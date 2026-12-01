@@ -61,3 +61,90 @@ mod tests {
         assert_eq!(scan(|a|if a&255==12{0x007f0000}else{sample(a)},|_|true),Err(Error::Invalid));
     }
 }
+
+// G05A.6d.1 — conservative PCIe extended capability inventory model.
+// PCI Express Base Specification, Extended Capability Header (ID, version,
+// next pointer). The caller must own a verified ECAM mapping; mechanism 1
+// cannot read this space. No capability is enabled and no assignment granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum ExtGateError { Unreadable, Malformed, Unsupported, Duplicate }
+
+#[allow(dead_code)]
+pub(crate) fn check_extended_caps(
+    mut read: impl FnMut(u16) -> Option<u32>,
+) -> Result<(), ExtGateError> {
+    let mut offset = 0x100u16;
+    let mut seen = [false; 960];
+    let mut allowed = 0u8;
+    for _ in 0..960 {
+        let index = usize::from((offset - 0x100) / 4);
+        if seen[index] { return Err(ExtGateError::Malformed); }
+        seen[index] = true;
+        let h = read(offset).ok_or(ExtGateError::Unreadable)?;
+        if h == u32::MAX { return Err(ExtGateError::Unreadable); }
+        if h == 0 && offset == 0x100 { return Ok(()); }
+        let id = (h & 0xffff) as u16;
+        let version = (h >> 16) & 15;
+        if id == 0 || version == 0 { return Err(ExtGateError::Malformed); }
+        // Narrow diagnostic profile: only AER and Device Serial Number.
+        // In particular ATS, PRI, PASID, ARI, SR-IOV and ACS are not accepted.
+        // Unknown IDs must not silently expand the admitted profile.
+        let bit = match (id, version) {
+            (0x0001, 1 | 2) => 1,
+            (0x0003, 1) => 2,
+            _ => return Err(ExtGateError::Unsupported),
+        };
+        if allowed & bit != 0 { return Err(ExtGateError::Duplicate); }
+        allowed |= bit;
+        let next = (h >> 20) as u16;
+        if next == 0 { return Ok(()); }
+        if !(0x100..=0xffc).contains(&next) || next & 3 != 0 {
+            return Err(ExtGateError::Malformed);
+        }
+        offset = next;
+    }
+    Err(ExtGateError::Malformed)
+}
+
+#[cfg(test)]
+mod extended_gate_tests {
+    use super::*;
+    fn header(id: u32, next: u32) -> u32 { id | (1 << 16) | (next << 20) }
+    #[test]
+    fn empty_and_narrow_chain() {
+        assert_eq!(check_extended_caps(|_| Some(0)), Ok(()));
+        assert_eq!(check_extended_caps(|p| match p {
+            0x100 => Some(header(1, 0x200)),
+            0x200 => Some(header(3, 0)),
+            _ => None,
+        }), Ok(()));
+    }
+    #[test]
+    fn unsafe_and_unknown_capabilities_denied() {
+        for id in [0x000d, 0x000e, 0x000f, 0x0010, 0x0013, 0x001b, 0x9999] {
+            assert_eq!(check_extended_caps(|_| Some(header(id, 0))),
+                       Err(ExtGateError::Unsupported));
+        }
+    }
+    #[test]
+    fn malformed_links_cycles_and_duplicates() {
+        for next in [0x004, 0x101, 0xfff, 0x100] {
+            assert_eq!(check_extended_caps(|_| Some(header(1, next))),
+                       Err(ExtGateError::Malformed));
+        }
+        assert_eq!(check_extended_caps(|p| Some(if p == 0x100 {
+            header(1, 0x200)
+        } else { header(3, 0x100) })), Err(ExtGateError::Malformed));
+        assert_eq!(check_extended_caps(|p| Some(header(1, if p == 0x100 {0x200} else {0}))),
+                   Err(ExtGateError::Duplicate));
+    }
+    #[test]
+    fn absent_or_broken_read_never_admitted() {
+        assert_eq!(check_extended_caps(|_| None), Err(ExtGateError::Unreadable));
+        assert_eq!(check_extended_caps(|_| Some(u32::MAX)), Err(ExtGateError::Unreadable));
+        assert_eq!(check_extended_caps(|p| if p == 0x100 {Some(header(1, 0x200))} else {Some(0)}),
+                   Err(ExtGateError::Malformed));
+        assert_eq!(check_extended_caps(|_| Some(1)), Err(ExtGateError::Malformed));
+    }
+}
