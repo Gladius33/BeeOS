@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.3b.3a
+- Clear observed PCI Command.BME using 16-bit writes and verify identity and command readback; reject failure. Two host tests. No transaction-drain or coverage guarantee; translation and assignment remain disabled. CI pending.
+- G05A.3b.2b merged in PR #25; CI 46609072686 passed.
+
 ## Unreleased — G05A.3b.2b (partial)
 - Add bounded segment-zero PCI topology (32 buses, 128 functions), validate bridge primary/secondary/subordinate windows and reject overlaps, unsupported headers and capacity overflow.
 - Resolve multi-hop DMAR endpoint and subhierarchy paths against observed PCI nodes; report missing, duplicate and unlisted evidence; interrupt scopes remain distinct. No requester authorization or coverage proof.
