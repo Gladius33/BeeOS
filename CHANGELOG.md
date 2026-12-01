@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — G05A.6d.4–6
+- G05A.6d.4 #70 CI 46753906624 passed (148 host tests, existing QEMU suite); guarded MCFG/ECAM model. G05A.6d.5 #71 CI 46753918465 passed (148 host tests and 17 QEMU cases); exact legacy xAPIC IRTE encoding model. G05A.6d.6 #72 CI 46753925264 passed (149 host tests and 17 QEMU cases); bounded abstract IEC completion protocol. Earlier G05A.6d.1–3 combined CI 46753203116 passed (154 host tests); reconciled #69 merged 0accb03. Combined 6d.4–6 CI pending. No live ECAM, IRTA or QI evidence; P0 remains open.
+
 ## Unreleased — G05A.6d model evidence
 - G05A.6d.1 merged ddeb331 (#66), CI 46752672863 passed (144 host tests and existing QEMU suite); conservative PCIe extended capability-chain model only. G05A.6d.2 (#67, f0926e7), CI 46752792134 passed (145 host tests and existing QEMU suite); exact requester/alias group claims bound to independently supplied observations. G05A.6d.3 (#68, 56efdaa), CI 46752737497 passed (145 host tests and existing QEMU suite); source/vector/destination and slot-bound generation lifecycle, quarantine on incomplete revocation. Both latter models reconciled on the new main, combined CI pending. No live ECAM, routing provenance, IRTE programming, interrupt delivery or physical proof; P0 remains open.
 

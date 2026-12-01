@@ -302,3 +302,137 @@ mod tests{
         let mut f=Fake::new();assert_eq!(install(&mut f,0x110000,0),Err(Error::State));assert_eq!(f.writes,0);
     }
 }
+
+// G05A.6d.6 — Intel VT-d queued invalidation / IEC and wait completion
+// protocol, abstract backend. M owns the queue and a pinned coherent
+// status DWORD; no endpoint may write it. The backend must publish an
+// IEC global descriptor followed by a status-write wait descriptor,
+// with correct release/acquire ordering and validated hardware state.
+// No live QI programming or DMA/interrupt authorization in this model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum IecError { Budget, State, Backend, Stale, Timeout, Exhausted }
+#[allow(dead_code)]
+pub(crate) trait IecBackend {
+    fn owned_and_healthy(&mut self) -> bool;
+    fn completion(&mut self) -> Option<u32>;
+    fn clear_completion(&mut self) -> bool;
+    fn submit_global_and_wait(&mut self, nonce: u32) -> bool;
+}
+#[allow(dead_code)]
+pub(crate) struct IecProtocol { sequence: u32, quarantined: bool }
+
+#[allow(dead_code)]
+impl IecProtocol {
+    pub(crate) const fn new() -> Self { Self { sequence: 0, quarantined: false } }
+    pub(crate) fn quarantined(&self) -> bool { self.quarantined }
+    pub(crate) fn invalidate(&mut self, backend: &mut impl IecBackend, budget: u32)
+        -> Result<(), IecError>
+    {
+        if self.quarantined { return Err(IecError::State); }
+        if !(1..=1_000_000).contains(&budget) { return Err(IecError::Budget); }
+        let outcome = self.run(backend,budget);
+        // Any uncertainty after entering the protocol retires the queue
+        // and its completion memory. No retry or slot reuse is permitted.
+        if outcome.is_err() { self.quarantined = true; }
+        outcome
+    }
+    fn run(&mut self, b: &mut impl IecBackend, budget: u32) -> Result<(),IecError> {
+        let nonce=self.sequence.checked_add(1).ok_or(IecError::Exhausted)?;
+        // A previous completed operation may leave its exact value. No
+        // unexpected value is silently erased or accepted as fresh.
+        if !b.owned_and_healthy() { return Err(IecError::State); }
+        match b.completion() {
+            Some(0)=>{},
+            Some(v) if self.sequence!=0 && v==self.sequence=>{},
+            Some(_)=>return Err(IecError::Stale),
+            None=>return Err(IecError::Backend),
+        }
+        if !b.clear_completion() || b.completion()!=Some(0) {
+            return Err(IecError::Backend);
+        }
+        if !b.owned_and_healthy() { return Err(IecError::State); }
+        self.sequence=nonce;
+        if !b.submit_global_and_wait(nonce) { return Err(IecError::Backend); }
+        for _ in 0..budget {
+            if !b.owned_and_healthy() { return Err(IecError::State); }
+            match b.completion() {
+                Some(0)=>core::hint::spin_loop(),
+                Some(v) if v==nonce=>{
+                    return if b.owned_and_healthy() { Ok(()) } else { Err(IecError::State) };
+                },
+                Some(_)=>return Err(IecError::Stale),
+                None=>return Err(IecError::Backend),
+            }
+        }
+        Err(IecError::Timeout)
+    }
+}
+#[cfg(test)]
+mod iec_protocol_tests {
+    use super::*;
+    struct Mock { status:u32, nonce:u32, delay:u32, reads:u32, submitted:u32,
+        healthy:bool, clear:bool, submit:bool, wrong:bool }
+    impl Mock {
+        fn new()->Self { Self {status:0,nonce:0,delay:1,reads:0,submitted:0,
+            healthy:true,clear:true,submit:true,wrong:false} }
+    }
+    impl IecBackend for Mock {
+        fn owned_and_healthy(&mut self)->bool { self.healthy }
+        fn completion(&mut self)->Option<u32> {
+            if self.nonce!=0 && self.status==0 {
+                self.reads+=1;
+                if self.reads>=self.delay {
+                    self.status=if self.wrong { self.nonce.wrapping_add(1) } else { self.nonce };
+                }
+            }
+            Some(self.status)
+        }
+        fn clear_completion(&mut self)->bool {
+            if !self.clear {return false;}
+            self.status=0;self.nonce=0;self.reads=0;true
+        }
+        fn submit_global_and_wait(&mut self,nonce:u32)->bool {
+            self.submitted+=1;self.nonce=nonce;self.submit
+        }
+    }
+    #[test]
+    fn fresh_sequence_and_bounded_completion() {
+        let mut p=IecProtocol::new();let mut b=Mock::new();b.delay=3;
+        assert_eq!(p.invalidate(&mut b,3),Ok(()));assert_eq!(b.status,1);
+        assert_eq!(p.invalidate(&mut b,3),Ok(()));assert_eq!(b.status,2);
+        assert_eq!(b.submitted,2);assert!(!p.quarantined());
+    }
+    #[test]
+    fn timeout_quarantines_even_if_late_completion_arrives() {
+        let mut p=IecProtocol::new();let mut b=Mock::new();b.delay=4;
+        assert_eq!(p.invalidate(&mut b,3),Err(IecError::Timeout));
+        assert_eq!(b.reads,3);assert!(p.quarantined());
+        b.status=1;assert_eq!(p.invalidate(&mut b,5),Err(IecError::State));
+        assert_eq!(b.submitted,1);
+    }
+    #[test]
+    fn stale_and_foreign_completion_denied() {
+        let mut p=IecProtocol::new();let mut b=Mock::new();b.status=1;
+        assert_eq!(p.invalidate(&mut b,1),Err(IecError::Stale));assert_eq!(b.submitted,0);
+        let mut p=IecProtocol::new();let mut b=Mock::new();b.wrong=true;
+        assert_eq!(p.invalidate(&mut b,1),Err(IecError::Stale));assert!(p.quarantined());
+    }
+    #[test]
+    fn failed_backend_and_unowned_queue_denied() {
+        for scenario in 0..3 {
+            let mut p=IecProtocol::new();let mut b=Mock::new();
+            match scenario {0=>b.clear=false,1=>b.submit=false,_=>b.healthy=false}
+            assert!(p.invalidate(&mut b,1).is_err());assert!(p.quarantined());
+        }
+    }
+    #[test]
+    fn invalid_budget_and_nonce_exhaustion_never_submit() {
+        let mut p=IecProtocol::new();let mut b=Mock::new();
+        for n in [0,1_000_001] {assert_eq!(p.invalidate(&mut b,n),Err(IecError::Budget));}
+        assert_eq!(b.submitted,0);
+        p.sequence=u32::MAX;
+        assert_eq!(p.invalidate(&mut b,1),Err(IecError::Exhausted));
+        assert!(p.quarantined());assert_eq!(b.submitted,0);
+    }
+}
