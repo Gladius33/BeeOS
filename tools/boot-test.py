@@ -47,7 +47,7 @@ def run_case(name, expected):
         if name == "bee-vtd-dual-lab":
             markers.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
                             "BEE:PCI:BME_RECHECK:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:INVALIDATE:PASS",
-                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:PUBLISHED_PASS", "BEE:VTD:DUAL:SELECTED_PASS", "BEE:VTD:DUAL:PEER_DENIAL_PASS", "BEE:VTD:DUAL:UNPUBLISHED_PASS", "BEE:VTD:DUAL:COMPLETE"])
+                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:PUBLISHED_PASS", "BEE:VTD:DUAL:SELECTED_PASS", "BEE:VTD:DUAL:PEER_DENIAL_PASS", "BEE:VTD:DUAL:INDEPENDENT_REVOKE_PASS", "BEE:VTD:DUAL:UNPUBLISHED_PASS", "BEE:VTD:DUAL:COMPLETE"])
             forbidden.append("BEE:VTD:DUAL:REJECT")
             ids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:PCI:BDF_ID=")]
             if len(ids)!=7 or ids.count(0x0400123411e8)!=1 or ids.count(0x0500123411e8)!=1:
@@ -72,6 +72,15 @@ def run_case(name, expected):
             peer = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DUAL:PEER_DENIED_IOVA=")]
             if peer!=[selected["PA"][1]]*2+[selected["PA"][0]]*2:
                 sys.exit(f"{name}: wrong peer-denial IOVA: {peer}")
+            for d in ("WRITE","READ"):
+                revoked = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:VTD:DUAL:REVOKED_{d}_SID=")]
+                if revoked!=[0x20,0x28]:
+                    sys.exit(f"{name}: wrong revoked SID: {revoked}")
+            rev_iovas = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DUAL:REVOKED_IOVA=")]
+            rev_masks = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DUAL:REVOKED_MASK=")]
+            survivor = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DUAL:PEER_SURVIVOR_SID=")]
+            if rev_iovas!=[0x400000]*4 or rev_masks!=[2,2,0,0] or survivor!=[0x28]:
+                sys.exit(f"{name}: independent revocation evidence invalid")
             drain = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:DRAIN_REQUESTS=")]
             cap = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:VTD:CAP=")]
             if len(drain)!=1 or len(cap)!=1 or drain[0] != (((cap[0]>>55)&1)|(((cap[0]>>54)&1)<<1)):
