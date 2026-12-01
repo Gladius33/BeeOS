@@ -77,6 +77,11 @@ impl DualPlan{
         }
         Ok(Self{pages,rights})
     }
+    /// Fixed foreign data-frame address, used as an unmapped IOVA.
+    /// No arbitrary address or table role is accepted.
+    pub(crate) fn peer_iova(&self,requester:usize)->Option<u64>{
+        match requester{0=>Some(self.pages[9]),1=>Some(self.pages[5]),_=>None}
+    }
     /// Mask bit 0/1 publishes only the corresponding requester context.
     /// No data frame can be mistaken for a translation table.
     pub(crate) fn word(&self,table:usize,index:usize,mask:u8)->Option<u64>{
@@ -259,6 +264,16 @@ mod tests{
             assert_eq!((0..512).filter(|&i|p.word(1,i,mask)!=Some(0)).count(),2*mask.count_ones() as usize);
         }
         assert!(p.word(1,64,4).is_none());assert!(!p.verify(4,|_,_|panic!()));
+    }
+    #[test]fn peer_probe_is_exact_and_never_uses_granted_iova(){
+        let a=dual_pages();
+        let p=DualPlan::new(a,[Rights::ReadWrite;2],2,39,256).unwrap();
+        assert_eq!(p.peer_iova(0),Some(a[9]));
+        assert_eq!(p.peer_iova(1),Some(a[5]));
+        assert_ne!(p.peer_iova(0),Some(IOVA));
+        assert_ne!(p.peer_iova(1),Some(IOVA));
+        assert_eq!(p.peer_iova(2),None);
+        assert_eq!(p.peer_iova(usize::MAX),None);
     }
     #[test]fn every_cross_domain_alias_and_invalid_page_rejected(){
         let a=dual_pages();
