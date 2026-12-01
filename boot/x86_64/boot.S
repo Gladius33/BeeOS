@@ -1064,6 +1064,17 @@ preempt_code_end:
  * 0x8000 trampoline is reserved by this laboratory profile, not a general
  * firmware allocation. No arbitrary service or device is active.
  */
+.ifndef BEE_VTD_LAB
+.set BEE_VTD_LAB,0
+.endif
+.if BEE_VTD_LAB != 0 && BEE_VTD_LAB != 1
+.error "invalid VT-d lab flag"
+.endif
+.global bee_vtd_fixture
+bee_vtd_fixture:
+    mov $BEE_VTD_LAB,%eax
+    ret
+
 .global bee_smp_expected
 bee_smp_expected:
 .if BEE_FAULT_TEST == 6
