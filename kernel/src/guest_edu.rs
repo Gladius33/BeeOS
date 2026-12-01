@@ -296,8 +296,115 @@ fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
             else{b"BEE:EDU:REVOKED_READ_IOVA="},fault.address);
     }
     line(b"BEE:EDU:REVOKED_IOVA:PASS");
+    if !fixture_edu_rights(map,topology,f,pages,plan){return false;}
     vtd_hex(b"BEE:EDU:SELECTIVE_IOVA=",vtd_mapping::IOVA);
     vtd_hex(b"BEE:EDU:SELECTIVE_PA=",pages[5]);
     vtd_hex(b"BEE:EDU:SELECTIVE_BYTES=",edu::CANARY_BYTES);
+    true
+}
+
+// Same statically pinned frame and tables; no allocator handoff or reuse.
+// Each rights change is made with an absent context after acknowledged
+// invalidation. The exact fixed Q35/EDU fixture remains the sole caller.
+fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    f:&FixtureEdu,pages:[u64;6],old:vtd_mapping::Plan)->bool{
+    use vtd_mapping::Rights;
+    if unsafe{bee_vtd_fixture()}!=1{return false;}
+    let read=|p:u64,i:usize|unsafe{core::ptr::read_volatile((p as *const u64).add(i))};
+    let write=|p:u64,i:usize,v:u64|unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)};
+    let invalidate=||fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+        vtd_root::invalidate_active_lab(&mut VtdMmio(va),pages[0],1_000_000).is_ok())==Some(true);
+    let stable=||fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) &&
+        fixture_fault_empty(map,true);
+    let flush=||unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));};
+    let publish=|previous:vtd_mapping::Plan,next:vtd_mapping::Plan|->bool{
+        if !stable() || !previous.verify(false,read){return false;}
+        write(pages[4],0,next.word(4,0,false).unwrap());
+        if !next.verify(false,read){return false;}
+        write(pages[1],65,next.word(1,65,true).unwrap());flush();
+        write(pages[1],64,next.word(1,64,true).unwrap());flush();
+        next.verify(true,read) && invalidate() && next.verify(true,read) && stable()
+    };
+    let unpublish=|plan:vtd_mapping::Plan|->bool{
+        if !stable() || !plan.verify(true,read){return false;}
+        write(pages[1],64,0);flush();write(pages[1],65,0);flush();
+        plan.verify(false,read) && invalidate() && plan.verify(false,read) && stable()
+    };
+    let ro=old.with_rights(Rights::Read);
+    let wo=old.with_rights(Rights::Write);
+    let pattern=|i:usize|edu_pattern(i)^0x9246_1ab3_5678_def0;
+    let source_ok=|| (0..512).all(|i|read(f.source as u64,i)==edu_pattern(i));
+    if !publish(old,ro){line(b"BEE:EDU:RIGHTS_RO_PUBLISH_REJECT");return false;}
+    line(b"BEE:EDU:RIGHTS_RO_PUBLISHED");
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),pattern(i));}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
+        !stable() || !ro.verify(true,read) || !source_ok() ||
+        !(0..512).all(|i|read(pages[5],i)==pattern(i)){
+        line(b"BEE:EDU:RIGHTS_RO_LOAD_REJECT");return false;}
+    line(b"BEE:EDU:RIGHTS_RO_LOAD_DONE");
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
+    let permission_fault=|plan:vtd_mapping::Plan,dir:vtd_fault::Direction|->bool{
+        fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+            let mut r=VtdMmio(va);
+            let result=vtd_fault::take_edu_rights_denial(&mut r,plan,dir,1_000_000);
+            if let Err(e)=result{
+                line(match e{
+                    vtd_fault::Error::Profile=>b"BEE:EDU:RIGHTS_FAULT_PROFILE",
+                    vtd_fault::Error::State=>b"BEE:EDU:RIGHTS_FAULT_STATE",
+                    vtd_fault::Error::Foreign=>b"BEE:EDU:RIGHTS_FAULT_FOREIGN",
+                    vtd_fault::Error::Overflow=>b"BEE:EDU:RIGHTS_FAULT_OVERFLOW",
+                    vtd_fault::Error::Unstable=>b"BEE:EDU:RIGHTS_FAULT_UNSTABLE",
+                    vtd_fault::Error::Timeout=>b"BEE:EDU:RIGHTS_FAULT_TIMEOUT",
+                    vtd_fault::Error::Clear=>b"BEE:EDU:RIGHTS_FAULT_CLEAR",
+                });
+                if let Ok(Some((low,high)))=vtd_fault::diagnostic(&mut r){
+                    vtd_hex(b"BEE:EDU:RIGHTS_FAULT_LOW=",low);vtd_hex(b"BEE:EDU:RIGHTS_FAULT_HIGH=",high);
+                }
+            }
+            result.is_ok()
+        })==Some(true)
+    };
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore){
+        line(b"BEE:EDU:RIGHTS_RO_STORE_COMMAND_REJECT");return false;}
+    // QEMU may reject an access on a cached permission without emitting
+    // a fresh FRCD record. The warm write must still leave all bytes intact.
+    // If a record exists, validate it exactly; foreign records are fatal.
+    let warm=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+        vtd_fault::diagnostic(&mut VtdMmio(va))).and_then(Result::ok);
+    match warm{
+        Some(Some(_))=>{if !permission_fault(ro,vtd_fault::Direction::Write){return false;}},
+        Some(None)=>{line(b"BEE:EDU:RIGHTS_WARM_NO_RECORD");},
+        None=>return false,
+    }
+    if !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false){return false;}
+    line(b"BEE:EDU:RIGHTS_WARM_WRITE_INTEGRITY:PASS");
+    // Invalidate without changing the mapping, then require a fresh exact
+    // second-level permission fault. Never substitute integrity for FRCD.
+    if !invalidate() || !stable() || !ro.verify(true,read) ||
+        !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        !permission_fault(ro,vtd_fault::Direction::Write){return false;}
+    if !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false){
+        line(b"BEE:EDU:RIGHTS_RO_CANARY_REJECT");return false;}
+    if !unpublish(ro){line(b"BEE:EDU:RIGHTS_RO_UNPUBLISH_REJECT");return false;}
+    line(b"BEE:EDU:READ_ONLY_WRITE_DENIED");
+    if !publish(ro,wo){line(b"BEE:EDU:RIGHTS_WO_PUBLISH_REJECT");return false;}
+    // The device SRAM must still hold the fresh pattern loaded under RO.
+    // The subsequent successful WO store proves the earlier RO load.
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        !stable() || !wo.verify(true,read) || !source_ok() ||
+        !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}){
+        line(b"BEE:EDU:RIGHTS_WO_STORE_REJECT");return false;}
+    line(b"BEE:EDU:READ_ONLY_LOAD_PASS");
+    line(b"BEE:EDU:WRITE_ONLY_STORE_PASS");
+    // Require a cold denied read with exact independent FRCD evidence.
+    if !invalidate() || !stable() || !wo.verify(true,read) ||
+        !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad){
+        line(b"BEE:EDU:RIGHTS_WO_LOAD_COMMAND_REJECT");return false;}
+    if !permission_fault(wo,vtd_fault::Direction::Read) ||
+        !stable() || !wo.verify(true,read) || !source_ok() ||
+        !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}) ||
+        !unpublish(wo){return false;}
+    line(b"BEE:EDU:WRITE_ONLY_READ_DENIED");
+    line(b"BEE:EDU:RIGHTS_MATRIX:PASS");
     true
 }
