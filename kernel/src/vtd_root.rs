@@ -519,7 +519,20 @@ impl QiActivation {
     pub(crate) const fn new()->Self{Self{attempted:false,active:false}}
     pub(crate) fn active(&self)->bool{self.active}
     pub(crate) fn enable(&mut self,r:&mut impl Registers,root:u64,queue:u64,budget:u32,
-        mut verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
+        verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
+        self.enable_inner(r,root,queue,budget,false,verified_zero_and_pinned)
+    }
+    // QEMU's legacy Q35 IQA read returns the active queue address, which
+    // remains zero until QIE latches the programmed base. This exception is
+    // restricted to the isolated, terminal Q35 fixture; no descriptors or
+    // tail advancement are permitted until exact post-QIES readback.
+    // Reference: QEMU hw/i386/intel_iommu.c, vtd_mem_read / vtd_handle_gcmd_qie.
+    pub(crate) fn enable_q35(&mut self,r:&mut impl Registers,root:u64,queue:u64,budget:u32,
+        verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
+        self.enable_inner(r,root,queue,budget,true,verified_zero_and_pinned)
+    }
+    fn enable_inner(&mut self,r:&mut impl Registers,root:u64,queue:u64,budget:u32,
+        q35_delayed_readback:bool,mut verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
         if self.attempted{return Err(QiEnableError::State);}
         // Any attempted activation consumes the owner; never retry an
         // uncertain command and never reclaim its pinned memory.
@@ -539,7 +552,9 @@ impl QiActivation {
         // QS=0 (256 slots), DW=0 (128-bit descriptors), no reserved bits.
         r.write64(IQT,0);
         r.write64(IQA,queue);
-        if r.read64(IQA)!=queue || r.read64(IQT)!=0 || r.read64(IQH)!=0 ||
+        let staged=r.read64(IQA);
+        if (staged!=queue && !(q35_delayed_readback && staged==0)) ||
+            r.read64(IQT)!=0 || r.read64(IQH)!=0 ||
             r.read32(GSTS)!=before || r.read64(ROOT_ADDR)!=root ||
             !verified_zero_and_pinned(){return Err(QiEnableError::Readback);}
         // Preserve TE if active; never echo the one-shot SRTP status.
@@ -561,13 +576,13 @@ impl QiActivation {
 #[cfg(test)]
 mod qi_activation_tests{
     use super::*;
-    struct Fake{status:u32,queue:u64,head:u64,tail:u64,ecap:u64,ack:bool,bad:bool,cmd:u32,writes:usize}
+    struct Fake{status:u32,queue:u64,head:u64,tail:u64,ecap:u64,ack:bool,bad:bool,delayed:bool,cmd:u32,writes:usize}
     impl Fake{fn new()->Self{Self{status:RTPS|TES,queue:0,head:0,tail:0,ecap:(0xf<<8)|2,
-        ack:true,bad:false,cmd:0,writes:0}}}
+        ack:true,bad:false,delayed:false,cmd:0,writes:0}}}
     impl Registers for Fake{
         fn read32(&mut self,o:usize)->u32{match o{0=>0x10,GSTS=>self.status,QI_FSTS=>0,_=>panic!()}}
         fn read64(&mut self,o:usize)->u64{match o{8=>2|(6<<8)|(47<<16)|(0x22<<24)|(3<<40),
-            16=>self.ecap,ROOT_ADDR=>0x110000,IQH=>self.head,IQT=>self.tail,IQA=>self.queue,_=>panic!()}}
+            16=>self.ecap,ROOT_ADDR=>0x110000,IQH=>self.head,IQT=>self.tail,IQA=>if self.delayed && self.status&QIES==0{0}else{self.queue},_=>panic!()}}
         fn write32(&mut self,o:usize,v:u32){assert_eq!(o,GCMD);self.cmd=v;self.writes+=1;
             if self.ack{self.status|=QIES;}}
         fn write64(&mut self,o:usize,v:u64){self.writes+=1;match o{IQT=>self.tail=v,IQA=>{if !self.bad{self.queue=v;}},_=>panic!()}}
@@ -589,6 +604,17 @@ mod qi_activation_tests{
         b.ack=true;assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::State));
         let mut a=QiActivation::new();let mut b=Fake::new();b.bad=true;
         assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Readback));assert_eq!(b.cmd,0);
+    }
+    #[test]fn delayed_latch_is_fixture_only_and_post_readback_mandatory(){
+        let mut a=QiActivation::new();let mut b=Fake::new();b.delayed=true;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Readback));
+        assert_eq!(b.cmd,0);
+        let mut a=QiActivation::new();let mut b=Fake::new();b.delayed=true;
+        assert_eq!(a.enable_q35(&mut b,0x110000,0x120000,2,||true),Ok(()));
+        assert!(a.active());
+        let mut a=QiActivation::new();let mut b=Fake::new();b.delayed=true;b.bad=true;
+        assert_eq!(a.enable_q35(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Readback));
+        assert!(!a.active());
     }
     #[test]fn invalid_memory_does_not_issue_command(){
         let mut a=QiActivation::new();let mut b=Fake::new();
