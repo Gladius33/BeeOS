@@ -155,3 +155,136 @@ mod tests {
         assert_eq!(run(&mem).unwrap().ids[..2],[3,9]);mem[root+9]^=1;assert_eq!(run(&mem),Err(Error::Checksum));
     }
 }
+
+// G05A.6d.4 — PCI Firmware Specification, MCFG and ECAM. Narrow
+// segment-zero, single-window profile; no AML or arbitrary MMIO access.
+// The independently approved aperture must be reserved, non-RAM, disjoint
+// from protected MMIO and mapped UC/R/NX by M. Firmware is not authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct Ecam { base: u64, first: u8, last: u8 }
+
+#[allow(dead_code)]
+impl Ecam {
+    pub(crate) fn discover(
+        r: &mut impl FnMut(u64, &mut [u8]) -> bool,
+        approved: impl FnOnce(u64, u64) -> bool,
+    ) -> Result<Self> {
+        let (a, n) = find_table(r, b"MCFG")?.ok_or(Error::Missing)?;
+        if n != 60 { return Err(Error::Unsupported); }
+        // Validate the same snapshot used for decoding, not a second read
+        // after checksumming a potentially different firmware table.
+        let table = read::<60>(r, a)?;
+        Self::parse(&table, approved)
+    }
+    pub(crate) fn parse(b: &[u8; 60], approved: impl FnOnce(u64, u64) -> bool)
+        -> Result<Self>
+    {
+        if &b[..4] != b"MCFG" || u32at(b, 4) != 60 || b[8] != 1 ||
+            b[36..44].iter().any(|&v| v != 0) ||
+            b[56..60].iter().any(|&v| v != 0)
+        { return Err(Error::Format); }
+        if sum(b) != 0 { return Err(Error::Checksum); }
+        if b[52] != 0 || b[53] != 0 { return Err(Error::Unsupported); }
+        let base = u64at(b, 44);
+        let first = b[54];
+        let last = b[55];
+        // MCFG base corresponds to bus zero even for a nonzero start bus.
+        // Narrow profile requires 256 MiB alignment, below 4 GiB.
+        if base == 0 || base & 0x0fff_ffff != 0 || first > last {
+            return Err(Error::Format);
+        }
+        let start = base.checked_add(u64::from(first) << 20).ok_or(Error::Format)?;
+        let end = base.checked_add((u64::from(last) + 1) << 20).ok_or(Error::Format)?;
+        if end > 0x1_0000_0000 || !approved(start, end) {
+            return Err(Error::Unsupported);
+        }
+        Ok(Self { base, first, last })
+    }
+    pub(crate) fn address(self, bus: u8, device: u8, function: u8, reg: u16)
+        -> Option<u64>
+    {
+        if !(self.first..=self.last).contains(&bus) || device >= 32 ||
+            function >= 8 || reg > 0xffc || reg & 3 != 0 { return None; }
+        self.base.checked_add((u64::from(bus) << 20) |
+            (u64::from(device) << 15) | (u64::from(function) << 12) | u64::from(reg))
+    }
+    // A monitor-provided fallible read of a mapped aperture. No writes.
+    // Identity and BME-clear snapshot rechecked around the capability walk.
+    // Does not establish routing completeness or prove device quiescence.
+    pub(crate) fn inspect_endpoint(
+        self, bus: u8, device: u8, function: u8, expected_id: u32,
+        mut read32: impl FnMut(u64) -> Option<u32>,
+    ) -> Result<()> {
+        if expected_id as u16 == 0 || expected_id as u16 == 0xffff {
+            return Err(Error::Format);
+        }
+        let mut read = |reg| self.address(bus, device, function, reg).and_then(&mut read32);
+        let id = read(0).ok_or(Error::Io)?;
+        let command = read(4).ok_or(Error::Io)? as u16;
+        let header = read(12).ok_or(Error::Io)?;
+        if id != expected_id || command == u16::MAX || command & 4 != 0 ||
+            header == u32::MAX || (header >> 16) & 0x7f != 0
+        { return Err(Error::Unsupported); }
+        crate::pci::check_extended_caps(&mut read).map_err(|_| Error::Unsupported)?;
+        if read(0) != Some(id) || read(4).map(|v| v as u16) != Some(command) ||
+            read(12) != Some(header) { return Err(Error::Io); }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ecam_tests {
+    use super::*;
+    fn fix(b: &mut [u8; 60]) { b[9] = 0; b[9] = 0u8.wrapping_sub(sum(b)); }
+    fn table() -> [u8; 60] {
+        let mut b = [0; 60];
+        b[..4].copy_from_slice(b"MCFG"); b[4] = 60; b[8] = 1;
+        b[44..52].copy_from_slice(&0xb000_0000u64.to_le_bytes());
+        b[54] = 2; b[55] = 3; fix(&mut b); b
+    }
+    #[test]
+    fn exact_window_and_bus_zero_base() {
+        let e = Ecam::parse(&table(), |a,b| (a,b) == (0xb020_0000,0xb040_0000)).unwrap();
+        assert_eq!(e.address(2,0,0,0), Some(0xb020_0000));
+        assert_eq!(e.address(3,31,7,0xffc), Some(0xb03f_fffc));
+        for (bus,dev,fun,reg) in [(1,0,0,0),(4,0,0,0),(2,32,0,0),
+            (2,0,8,0),(2,0,0,0x1000),(2,0,0,1)] {
+            assert_eq!(e.address(bus,dev,fun,reg), None);
+        }
+    }
+    #[test]
+    fn malformed_and_unapproved_apertures_fail_closed() {
+        assert_eq!(Ecam::parse(&table(), |_,_| false), Err(Error::Unsupported));
+        let mut b = table(); b[9] ^= 1;
+        assert_eq!(Ecam::parse(&b, |_,_| panic!()), Err(Error::Checksum));
+        for i in [36,56] { let mut b=table(); b[i]=1; fix(&mut b);
+            assert_eq!(Ecam::parse(&b, |_,_| panic!()), Err(Error::Format)); }
+        let mut b=table(); b[52]=1; fix(&mut b);
+        assert_eq!(Ecam::parse(&b, |_,_| panic!()), Err(Error::Unsupported));
+        let mut b=table(); b[54]=4; fix(&mut b);
+        assert_eq!(Ecam::parse(&b, |_,_| panic!()), Err(Error::Format));
+        let mut b=table(); b[44..52].copy_from_slice(&0xffff_ffff_f000_0000u64.to_le_bytes());
+        fix(&mut b); assert!(Ecam::parse(&b, |_,_| panic!()).is_err());
+    }
+    #[test]
+    fn endpoint_read_identity_and_capability_gate() {
+        let e=Ecam::parse(&table(), |_,_| true).unwrap();
+        let id=0x11e8_1234;
+        let read=|a:u64| match a-0xb020_0000 {0=>Some(id),4|12|0x100=>Some(0),_=>None};
+        assert_eq!(e.inspect_endpoint(2,0,0,id,read),Ok(()));
+        assert_eq!(e.inspect_endpoint(2,0,0,id+1,read),Err(Error::Unsupported));
+        assert_eq!(e.inspect_endpoint(2,0,0,id,|a| if a&0xfff==4 {Some(4)} else {read(a)}),Err(Error::Unsupported));
+        assert_eq!(e.inspect_endpoint(2,0,0,id,|a| if a&0xfff==0x100 {Some(0x0001_000f)} else {read(a)}),Err(Error::Unsupported));
+    }
+    #[test]
+    fn changed_endpoint_and_failed_read_refused() {
+        let e=Ecam::parse(&table(), |_,_| true).unwrap();
+        let mut reads=0;
+        assert_eq!(e.inspect_endpoint(2,0,0,0x11e8_1234,|a| match a&0xfff {
+            0=>{reads+=1;Some(if reads==1 {0x11e8_1234} else {0xffff_ffff})},
+            4|12|0x100=>Some(0),_=>None
+        }),Err(Error::Io));
+        assert_eq!(e.inspect_endpoint(2,0,0,0x11e8_1234,|_| None),Err(Error::Io));
+    }
+}
