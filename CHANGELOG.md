@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.5g
+- Proposed positive DMA control on isolated Q35/EDU: two dedicated pinned pages, fixed 64-byte load/store, full source/destination verification, reserved UC aperture and exact BME enable/cleanup. Empty VT-d fault log before/after, independent topology recheck, and only then live TE. No denial witness yet; CI pending.
+- PRs #32–38 merged with successful CI. #36 exercised real emulated TE acknowledgement; no production coverage or physical isolation claim.
+
 ## Unreleased — G05A.4d
 - Wire deny-all TE activation into the fixed Q35 guest path only after the strict declared firmware coverage gate. Recheck pinned tables and root/status, remove the private UC MMIO mapping and fail closed on uncertainty. Existing explicit-scope QEMU profiles still invalidate with TE off and stop at coverage refusal. Positive guest activation remains untested. CI pending.
 - PR #30 host protocol and PR #31 live invalidation merged with successful CI. No device assignment or P0 closure.
