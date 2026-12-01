@@ -74,7 +74,7 @@ fn fixture_canary_check(f:&FixtureEdu,copied:bool)->bool{
             core::ptr::read_volatile(f.destination.add(i))==wanted
     })}
 }
-enum FixtureTransfer{RoundTrip,Store,Load}
+enum FixtureTransfer{RoundTrip,Store,Load,SelectiveLoad,SelectiveStore}
 fn fixture_edu_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f:&FixtureEdu,op:FixtureTransfer)->bool{
     fixture_pci_scope(||{
         let result=fixture_mmio(map,f.bar,0x100000,|va|{
@@ -87,6 +87,8 @@ fn fixture_edu_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f
                         edu::transfer(&mut device,f.pair,edu::Direction::StoreDestination,EDU_BUDGET).is_ok(),
                     FixtureTransfer::Store=>edu::transfer(&mut device,f.pair,edu::Direction::StoreDestination,EDU_BUDGET).is_ok(),
                     FixtureTransfer::Load=>edu::transfer(&mut device,f.pair,edu::Direction::LoadSource,EDU_BUDGET).is_ok(),
+                    FixtureTransfer::SelectiveLoad=>edu::transfer_selective(&mut device,edu::Direction::LoadSource,EDU_BUDGET).is_ok(),
+                    FixtureTransfer::SelectiveStore=>edu::transfer_selective(&mut device,edu::Direction::StoreDestination,EDU_BUDGET).is_ok(),
                 }
             }else{false};
             // Always attempt cleanup, even if enable readback or transfer failed.
@@ -149,4 +151,77 @@ fn fixture_edu_denials(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolo
     vtd_hex(b"BEE:EDU:READ_FAULT_SID=",u64::from(read.source));
     line(b"BEE:EDU:READ_DENIED");
     fixture_canary_check(f,false) && fixture_fault_empty(map,true)
+}
+
+ // All pages remain statically pinned, including on failure. Only the exact
+ // fixture path calls this after its deny-all control, with all BME bits clear.
+static mut EDU_L3:vtd_root::Table=vtd_root::Table::zero();
+static mut EDU_L2:vtd_root::Table=vtd_root::Table::zero();
+static mut EDU_L1:vtd_root::Table=vtd_root::Table::zero();
+fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f:&FixtureEdu)->bool{
+    if unsafe{bee_vtd_fixture()}!=1 || !fixture_fault_empty(map,true) ||
+        !fixture_canary_check(f,false) ||
+        !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
+    let pages=[core::ptr::addr_of_mut!(VTD_ROOT) as u64,
+        core::ptr::addr_of_mut!(VTD_CONTEXT) as u64,
+        core::ptr::addr_of_mut!(EDU_L3) as u64,
+        core::ptr::addr_of_mut!(EDU_L2) as u64,
+        core::ptr::addr_of_mut!(EDU_L1) as u64,f.destination as u64];
+    let data=core::ptr::addr_of!(__data_start) as u64;
+    let end=core::ptr::addr_of!(__bss_end) as u64;
+    if pages.iter().any(|&p|p<data || p+4096>end || !map.usable(p) || p==f.source as u64){return false;}
+    let read=|p:u64,i:usize|unsafe{core::ptr::read_volatile((p as *const u64).add(i))};
+    let write=|p:u64,i:usize,v:u64|unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)};
+    let result=fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+        use vtd_root::Registers;
+        let mut r=VtdMmio(va);
+        if r.read32(0x1c)!=(3<<30) || r.read64(0x20)!=pages[0]{return None;}
+        let caps=vtd::decode(vtd::Registers{version:r.read32(0),cap:r.read64(8),
+            ecap:r.read64(16),status:1<<30}).ok()?;
+        let plan=vtd_mapping::Plan::new(pages,vtd_mapping::Rights::ReadWrite,
+            caps.sagaw,caps.mgaw,caps.domains).ok()?;
+        // Never overwrite live root/context entries or reuse a nonzero table.
+        let pointer=vtd_root::context_pointer(pages[0],pages[1]).ok()?;
+        if !(0..512).all(|i|read(pages[0],i)==vtd_root::expected_word(i,pointer) &&
+            (1..5).all(|t|read(pages[t],i)==0)){return None;}
+        for t in (2..5).rev(){for i in 0..512{write(pages[t],i,plan.word(t,i,false)?);}}
+        if !plan.verify(false,read){return None;}
+        // Publish the non-present context high word first, P bit last.
+        write(pages[1],65,plan.word(1,65,true)?);
+        unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+        write(pages[1],64,plan.word(1,64,true)?);
+        unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+        if !plan.verify(true,read){return None;}
+        vtd_root::invalidate_active_lab(&mut r,pages[0],1_000_000).ok()?;
+        if !plan.verify(true,read){return None;}
+        Some(plan)
+    }).flatten();
+    let Some(plan)=result else{return false;};
+    if !fixture_fault_empty(map,true){return false;}
+    // New pattern differs from the earlier physical-address positive control.
+    // The device must load it through IOVA, then store after a CPU overwrite.
+    let pattern=|i:usize|edu_pattern(i)^0xffff_0000_ffff_0000;
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),pattern(i));}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
+        !fixture_fault_empty(map,true) || !plan.verify(true,read){return false;}
+    if !(0..512).all(|i|read(pages[5],i)==pattern(i) && read(f.source as u64,i)==edu_pattern(i)){return false;}
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        !fixture_fault_empty(map,true) || !plan.verify(true,read){return false;}
+    if !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}) ||
+        !(0..512).all(|i|read(f.source as u64,i)==edu_pattern(i)){return false;}
+    // Unpublish even on the successful terminal path; do not recycle.
+    // This is a static cleanup witness, not a drain/reuse qualification.
+    write(pages[1],64,0);
+    unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+    write(pages[1],65,0);
+    unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}
+    if !plan.verify(false,read) ||
+        fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+            vtd_root::invalidate_active_lab(&mut VtdMmio(va),pages[0],1_000_000).is_ok())!=Some(true) ||
+        !plan.verify(false,read) || !fixture_fault_empty(map,true){return false;}
+    vtd_hex(b"BEE:EDU:SELECTIVE_IOVA=",vtd_mapping::IOVA);
+    vtd_hex(b"BEE:EDU:SELECTIVE_PA=",pages[5]);
+    vtd_hex(b"BEE:EDU:SELECTIVE_BYTES=",edu::CANARY_BYTES);
+    true
 }
