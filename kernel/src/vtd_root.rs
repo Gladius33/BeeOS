@@ -73,14 +73,28 @@ pub(crate) struct InvalidationWitness{
 /// Caller must keep tables pinned and abort on ANY uncertain completion.
 pub(crate) fn invalidate_global(regs:&mut impl Registers,root:u64,budget:u32)
     ->Result<InvalidationWitness,InvalidateError>{
+    // Preserve the original pre-activation contract.
+    invalidate_owned(regs,root,budget,RTPS)
+}
+/// Fixed laboratory sole-owner path. The caller must independently verify
+/// the installed root, quiescent requesters and pinned published tables.
+/// Never changes GCMD or translation state; any error requires quarantine.
+#[allow(dead_code)]
+pub(crate) fn invalidate_active_lab(regs:&mut impl Registers,root:u64,budget:u32)
+    ->Result<InvalidationWitness,InvalidateError>{
+    invalidate_owned(regs,root,budget,RTPS|TES)
+}
+fn invalidate_owned(regs:&mut impl Registers,root:u64,budget:u32,expected_status:u32)
+    ->Result<InvalidationWitness,InvalidateError>{
     let ver=regs.read32(0);
     let cap=regs.read64(8);
     let ecap=regs.read64(16);
     let status=regs.read32(GSTS);
-    let decoded=crate::vtd::decode(crate::vtd::Registers{version:ver,cap,ecap,status})
+    if status!=expected_status || budget==0{return Err(InvalidateError::State);}
+    let decoded=crate::vtd::decode(crate::vtd::Registers{version:ver,cap,ecap,status:RTPS})
         .map_err(|_|InvalidateError::Profile)?;
     if root%PAGE!=0 || !(0x100000..0x200000).contains(&root) ||
-        status!=RTPS || regs.read64(ROOT_ADDR)!=root || budget==0{
+        status!=expected_status || regs.read64(ROOT_ADDR)!=root || budget==0{
         return Err(InvalidateError::State);
     }
     let io=usize::from(decoded.iotlb_offset)+8;
@@ -100,13 +114,13 @@ pub(crate) fn invalidate_global(regs:&mut impl Registers,root:u64,budget:u32)
     };
     regs.write64(CCMD,BUSY|CC_GLOBAL);
     wait(regs,CCMD,CC_ACTUAL,1<<59)?;
-    if regs.read32(GSTS)!=RTPS || regs.read64(ROOT_ADDR)!=root ||
+    if regs.read32(GSTS)!=expected_status || regs.read64(ROOT_ADDR)!=root ||
         regs.read64(io)&BUSY!=0{return Err(InvalidateError::State);}
     let read=cap&(1<<55)!=0;
     let write=cap&(1<<54)!=0;
     regs.write64(io,BUSY|IO_GLOBAL|(u64::from(read)<<49)|(u64::from(write)<<48));
     wait(regs,io,IO_ACTUAL,1<<57)?;
-    if regs.read32(GSTS)!=RTPS || regs.read64(ROOT_ADDR)!=root{
+    if regs.read32(GSTS)!=expected_status || regs.read64(ROOT_ADDR)!=root{
         return Err(InvalidateError::State);
     }
     Ok(InvalidationWitness{read_drain_requested:read,write_drain_requested:write})
@@ -201,6 +215,30 @@ mod tests{
             let expected=if mode%2==1{InvalidateError::Timeout}else{InvalidateError::Granularity};
             assert_eq!(invalidate_global(&mut f,0x110000,3),Err(expected));
             assert_eq!(f.writes.len(),if mode<=2{1}else{2});
+        }
+    }
+    #[test]fn active_invalidation_never_toggles_translation(){
+        let mut f=InvFake::new();f.status=RTPS|TES;
+        assert!(invalidate_active_lab(&mut f,0x110000,3).is_ok());
+        assert_eq!(f.status,RTPS|TES);assert_eq!(f.te_writes,0);
+        assert_eq!(f.writes,vec![(CCMD,BUSY|CC_GLOBAL),(0xf8,BUSY|IO_GLOBAL|(3<<48))]);
+    }
+    #[test]fn active_invalidation_rejects_foreign_state_and_busy(){
+        for mode in 0..6{
+            let mut f=InvFake::new();f.status=RTPS|TES;
+            match mode{0=>f.status=RTPS,1=>f.status|=1<<26,2=>f.status|=1<<25,
+                3=>f.root=0,4=>f.cc=BUSY,5=>f.io=BUSY,_=>unreachable!()}
+            assert!(invalidate_active_lab(&mut f,0x110000,3).is_err());
+            assert!(f.writes.is_empty());assert_eq!(f.te_writes,0);
+        }
+    }
+    #[test]fn active_invalidation_requires_both_acknowledgements(){
+        for mode in 1..=4{
+            let mut f=InvFake::new();f.status=RTPS|TES;f.fail=mode;
+            let expected=if mode%2==1{InvalidateError::Timeout}else{InvalidateError::Granularity};
+            assert_eq!(invalidate_active_lab(&mut f,0x110000,3),Err(expected));
+            assert_eq!(f.writes.len(),if mode<=2{1}else{2});
+            assert_eq!(f.te_writes,0);assert_eq!(f.status,RTPS|TES);
         }
     }
     #[test]fn deny_all_enable_requires_coverage_and_table_checks(){
