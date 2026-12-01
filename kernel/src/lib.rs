@@ -14,6 +14,8 @@ mod dmar;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod vtd;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod vtd_root;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
@@ -427,6 +429,80 @@ mod boot {
             Some(regs)
         }
     }
+    // Statically pinned kernel-owned pages, outside the 2–4 MiB frame arena.
+    // Never reclaim, even after an uncertain command completion.
+    static mut VTD_ROOT:vtd_root::Table=vtd_root::Table::zero();
+    static mut VTD_CONTEXT:vtd_root::Table=vtd_root::Table::zero();
+    struct VtdMmio(usize);
+    impl vtd_root::Registers for VtdMmio {
+        fn read32(&mut self,o:usize)->u32 {
+            unsafe{core::ptr::read_volatile((self.0+o) as *const u32)}
+        }
+        fn read64(&mut self,o:usize)->u64 {
+            unsafe{core::ptr::read_volatile((self.0+o) as *const u64)}
+        }
+        fn write32(&mut self,o:usize,v:u32) {
+            unsafe{core::ptr::write_volatile((self.0+o) as *mut u32,v);}
+        }
+        fn write64(&mut self,o:usize,v:u64) {
+            unsafe{core::ptr::write_volatile((self.0+o) as *mut u64,v);}
+        }
+    }
+    // Called once after successful read-only inspection, before AP startup.
+    // Fixed Q35 laboratory, no device assignment; TE is never set.
+    fn vtd_install_root(map:&memory::MemoryMap<'_>)->bool {
+        let root=core::ptr::addr_of_mut!(VTD_ROOT).cast::<u64>();
+        let context=core::ptr::addr_of_mut!(VTD_CONTEXT).cast::<u64>();
+        let rp=root as u64;let cp=context as u64;
+        let Ok(pointer)=vtd_root::context_pointer(rp,cp)else{return false;};
+        let data=core::ptr::addr_of!(__data_start) as u64;
+        let end=core::ptr::addr_of!(__bss_end) as u64;
+        if [rp,cp].iter().any(|&p|p<data || p+4096>end || !map.usable(p))
+            || !map.excludes_usable(vtd::LAB_BASE,4096){return false;}
+        let flags:u64;
+        unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
+        if flags&(1<<9)!=0 || unsafe{core::arch::x86_64::__cpuid(1)}.edx&(1<<16)==0{return false;}
+        let pat:u32;
+        unsafe{asm!("rdmsr",in("ecx")0x277u32,out("eax")pat,out("edx")_,options(nomem,nostack));}
+        if pat>>24!=0{return false;}
+        let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
+        let va=0x200000usize;
+        unsafe {
+            if core::ptr::read_volatile(pte)!=0{return false;}
+            for i in 0..512{
+                core::ptr::write_volatile(context.add(i),0);
+                core::ptr::write_volatile(root.add(i),vtd_root::expected_word(i,pointer));
+            }
+            if !(0..512).all(|i|core::ptr::read_volatile(context.add(i))==0 &&
+                core::ptr::read_volatile(root.add(i))==vtd_root::expected_word(i,pointer)){
+                return false;
+            }
+            // Conservative whole-cache flush for the sole CPU laboratory.
+            // ECAP.C may be clear; do not rely on coherent table walks.
+            asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));
+            core::ptr::write_volatile(pte,vtd::LAB_BASE|3|8|16|(1u64<<63));
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            let result=vtd_root::install(&mut VtdMmio(va),rp,1_000_000);
+            core::ptr::write_volatile(pte,0);
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            if core::ptr::read_volatile(pte)!=0{return false;}
+            if let Err(e)=result {
+                line(match e{
+                    vtd_root::Error::Address=>b"BEE:VTD:ROOT_ADDRESS",
+                    vtd_root::Error::State=>b"BEE:VTD:ROOT_STATE",
+                    vtd_root::Error::Readback=>b"BEE:VTD:ROOT_READBACK",
+                    vtd_root::Error::Timeout=>b"BEE:VTD:ROOT_TIMEOUT",
+                });
+                return false;
+            }
+            if !(0..512).all(|i|core::ptr::read_volatile(context.add(i))==0 &&
+                core::ptr::read_volatile(root.add(i))==vtd_root::expected_word(i,pointer)){
+                return false;
+            }
+        }
+        vtd_hex(b"BEE:VTD:ROOT_PA=",rp);
+        protections_ok()
+    }
     static REVOKE:revocation::Revocation=revocation::Revocation::new();
     #[no_mangle]
     extern "C" fn bee_revoke_begin(mask:u64)->u64 {
@@ -554,6 +630,8 @@ mod boot {
                     }
                     if !protections_ok(){line(b"BEE:VTD:PROTECTION");line(b"BEE:VTD:REJECT");finish(false);}
                     line(b"BEE:VTD:CAPS:PASS");
+                    if !vtd_install_root(&map){line(b"BEE:VTD:ROOT:REJECT");finish(false);}
+                    line(b"BEE:VTD:ROOT:PASS");
                 },
                 Err(_) => { line(b"BEE:DMAR:REJECT"); finish(false); }
             },
