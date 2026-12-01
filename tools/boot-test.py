@@ -51,8 +51,9 @@ def run_case(name, expected):
                         "BEE:DMAR:PATH_AUDIT:PASS", "BEE:VTD:FIXTURE:IDENTITY_PASS",
                         "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:EDU:CONTROL:PASS",
                         "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:FIXTURE:TE_PASS",
+                        "BEE:EDU:WRITE_DENIED", "BEE:EDU:READ_DENIED", "BEE:EDU:DENIAL:PASS",
                         "BEE:VTD:FIXTURE:COMPLETE"])
-        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:EDU:CONTROL:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
+        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:EDU:CONTROL:REJECT", "BEE:EDU:DENIAL:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
                      "BEE:DMAR:DECLARED_COVERAGE:REJECT", "BEE:VTD:TE:PASS",
                      "BEE:VTD:TE:REJECT", "BEE:VTD:INVALIDATE:REJECT",
                      "BEE:DMA:ASSIGNMENT:DISABLED", "BEE:FRAMES:PASS", "BEE:IRQ:PASS",
@@ -112,6 +113,15 @@ def run_case(name, expected):
         bars = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:EDU:BAR=")]
         if sizes != [64] or len(bars)!=1 or not 0xc0000000 <= bars[0] <= 0xfeb00000 or bars[0]&0xfffff:
             sys.exit(f"{name}: invalid EDU control evidence")
+        pages = []
+        for direction in ("WRITE", "READ"):
+            pa = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:EDU:{direction}_FAULT_PA=")]
+            sid = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:EDU:{direction}_FAULT_SID=")]
+            if len(pa)!=1 or not 0x100000 <= pa[0] < 0x200000 or pa[0]&4095 or sid!=[0x20]:
+                sys.exit(f"{name}: invalid {direction} denial evidence")
+            pages.extend(pa)
+        if pages[0]==pages[1]:
+            sys.exit(f"{name}: denial canaries overlap")
     if not fixture and "BEE:VTD:FIXTURE:" in log:
         sys.exit(f"{name}: ordinary image exposed fixture flag")
     if iommu and not wrong_fixture:
