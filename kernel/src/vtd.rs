@@ -123,14 +123,15 @@ pub(crate) struct InterruptRoute {
 enum RouteState { Vacant, Active(InterruptRoute), Revoking, Quarantined }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
-pub(crate) struct RouteToken(u64);
+pub(crate) struct RouteToken { slot: u16, epoch: u64 }
 #[allow(dead_code)]
-pub(crate) struct RouteSlot { state: RouteState, epoch: u64 }
+pub(crate) struct RouteSlot { slot: u16, state: RouteState, epoch: u64 }
 
 #[allow(dead_code)]
 impl RouteSlot {
-    pub(crate) const fn new() -> Self {
-        Self { state: RouteState::Vacant, epoch: 0 }
+    // M must assign unique indices from its pinned interrupt table.
+    pub(crate) const fn new(slot: u16) -> Self {
+        Self { slot, state: RouteState::Vacant, epoch: 0 }
     }
     // Fixed conservative laboratory vector range, not a system allocator.
     pub(crate) fn publish(&mut self, route: InterruptRoute, reserved: bool)
@@ -144,13 +145,13 @@ impl RouteSlot {
         };
         self.epoch = epoch;
         self.state = RouteState::Active(route);
-        Some(RouteToken(epoch))
+        Some(RouteToken { slot: self.slot, epoch })
     }
     pub(crate) fn permits(&self, token: RouteToken, route: InterruptRoute) -> bool {
-        token.0 == self.epoch && self.state == RouteState::Active(route)
+        token.slot == self.slot && token.epoch == self.epoch && self.state == RouteState::Active(route)
     }
     pub(crate) fn begin_revoke(&mut self, token: RouteToken) -> bool {
-        if token.0 != self.epoch || !matches!(self.state, RouteState::Active(_)) {
+        if token.slot != self.slot || token.epoch != self.epoch || !matches!(self.state, RouteState::Active(_)) {
             return false;
         }
         self.state = RouteState::Revoking;
@@ -161,7 +162,7 @@ impl RouteSlot {
     pub(crate) fn finish_revoke(&mut self, token: RouteToken,
         endpoint_masked: bool, entry_absent: bool, cache_ack: bool) -> bool
     {
-        if token.0 != self.epoch || self.state != RouteState::Revoking { return false; }
+        if token.slot != self.slot || token.epoch != self.epoch || self.state != RouteState::Revoking { return false; }
         let safe = endpoint_masked && entry_absent && cache_ack;
         self.state = if safe { RouteState::Vacant } else { RouteState::Quarantined };
         safe
@@ -174,7 +175,7 @@ mod interrupt_route_tests {
     fn route() -> InterruptRoute { InterruptRoute { sid: 0x20, vector: 0x50, destination: 1 } }
     #[test]
     fn exact_source_vector_and_destination_required() {
-        let mut s = RouteSlot::new();
+        let mut s = RouteSlot::new(0);
         let r = route();
         assert_eq!(s.publish(r, false), None);
         let token = s.publish(r, true).unwrap();
@@ -186,7 +187,7 @@ mod interrupt_route_tests {
     }
     #[test]
     fn revocation_blocks_stale_tokens_and_reuse() {
-        let mut s = RouteSlot::new();
+        let mut s = RouteSlot::new(0);
         let r = route();
         let a = s.publish(r, true).unwrap();
         assert!(s.begin_revoke(a));
@@ -202,7 +203,7 @@ mod interrupt_route_tests {
     #[test]
     fn incomplete_revocation_is_terminal() {
         for mask in 0..7 {
-            let mut s = RouteSlot::new();
+            let mut s = RouteSlot::new(0);
             let a = s.publish(route(), true).unwrap();
             assert!(s.begin_revoke(a));
             assert!(!s.finish_revoke(a, mask & 1 != 0, mask & 2 != 0, mask & 4 != 0));
@@ -212,12 +213,31 @@ mod interrupt_route_tests {
     }
     #[test]
     fn reserved_vectors_and_epoch_overflow_fail_closed() {
-        let mut s = RouteSlot::new();
+        let mut s = RouteSlot::new(0);
         for vector in [0, 0x20, 0x3f, 0xe0, 0xff] {
             assert_eq!(s.publish(InterruptRoute { vector, ..route() }, true), None);
         }
         s.epoch = u64::MAX;
         assert_eq!(s.publish(route(), true), None);
         assert_eq!(s.state, RouteState::Quarantined);
+    }
+}
+
+#[cfg(test)]
+mod interrupt_slot_binding_tests {
+    use super::*;
+    #[test]
+    fn foreign_slot_cannot_authorize_or_revoke() {
+        let r = InterruptRoute { sid: 0x20, vector: 0x50, destination: 1 };
+        let mut a = RouteSlot::new(1);
+        let mut b = RouteSlot::new(2);
+        let ta = a.publish(r, true).unwrap();
+        let tb = b.publish(r, true).unwrap();
+        assert_ne!(ta, tb);
+        assert!(!b.permits(ta, r));
+        assert!(!b.begin_revoke(ta));
+        assert!(b.begin_revoke(tb));
+        assert!(!b.finish_revoke(ta, true, true, true));
+        assert!(b.finish_revoke(tb, true, true, true));
     }
 }
