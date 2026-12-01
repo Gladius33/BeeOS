@@ -49,10 +49,10 @@ def run_case(name, expected):
         markers.extend(["BEE:MMAP:PASS", "BEE:VTD:FIXTURE:FLAG", "BEE:DMAR:INVENTORY:PASS",
                         "BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:TOPOLOGY:PASS",
                         "BEE:DMAR:PATH_AUDIT:PASS", "BEE:VTD:FIXTURE:IDENTITY_PASS",
-                        "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS",
+                        "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS", "BEE:EDU:CONTROL:PASS",
                         "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:FIXTURE:TE_PASS",
                         "BEE:VTD:FIXTURE:COMPLETE"])
-        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
+        forbidden = ("BEE:VTD:FIXTURE:REJECT", "BEE:EDU:CONTROL:REJECT", "BEE:DMAR:DECLARED_COVERAGE:PASS",
                      "BEE:DMAR:DECLARED_COVERAGE:REJECT", "BEE:VTD:TE:PASS",
                      "BEE:VTD:TE:REJECT", "BEE:VTD:INVALIDATE:REJECT",
                      "BEE:DMA:ASSIGNMENT:DISABLED", "BEE:FRAMES:PASS", "BEE:IRQ:PASS",
@@ -105,6 +105,13 @@ def run_case(name, expected):
             markers.append("BEE:BOOT:PASS")
         elif "BEE:BOOT:PASS" in log:
             sys.exit(f"{name}: forbidden access unexpectedly returned")
+    if name != "bee-vtd-lab" and "BEE:EDU:" in log:
+        sys.exit(f"{name}: unexpected EDU experiment")
+    if name == "bee-vtd-lab":
+        sizes = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:EDU:CONTROL_BYTES=")]
+        bars = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:EDU:BAR=")]
+        if sizes != [64] or len(bars)!=1 or not 0xc0000000 <= bars[0] <= 0xfeb00000 or bars[0]&0xfffff:
+            sys.exit(f"{name}: invalid EDU control evidence")
     if not fixture and "BEE:VTD:FIXTURE:" in log:
         sys.exit(f"{name}: ordinary image exposed fixture flag")
     if iommu and not wrong_fixture:
