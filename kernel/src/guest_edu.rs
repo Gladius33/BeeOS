@@ -36,7 +36,7 @@ fn fixture_pci_scope<T>(op:impl FnOnce()->T)->T{
     result
 }
 fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(usize)->T)->Option<T>{
-    if unsafe{bee_vtd_fixture()}!=1 || !protections_ok() || base&4095!=0 ||
+    if !matches!(unsafe{bee_vtd_fixture()},1|2) || !protections_ok() || base&4095!=0 ||
         !((base==vtd::LAB_BASE && span==4096) ||
           ((0xc0000000..=0xfeb00000).contains(&base) && span==0x100000 && base&0xfffff==0)) ||
         !map.excludes_usable(base,span){return None;}
@@ -407,4 +407,58 @@ fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
     line(b"BEE:EDU:WRITE_ONLY_READ_DENIED");
     line(b"BEE:EDU:RIGHTS_MATRIX:PASS");
     true
+}
+
+ // Separate control pages remain pinned for the lifetime of the dual fixture.
+static mut DUAL_SOURCE_B:vtd_root::Table=vtd_root::Table::zero();
+static mut DUAL_DEST_B:vtd_root::Table=vtd_root::Table::zero();
+fn fixture_dual_controls(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,false){return false;}
+    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    if bars.iter().any(|&b|!map.excludes_usable(b,0x100000)){return false;}
+    let pages=[core::ptr::addr_of_mut!(EDU_SOURCE) as u64,
+        core::ptr::addr_of_mut!(EDU_DESTINATION) as u64,
+        core::ptr::addr_of_mut!(DUAL_SOURCE_B) as u64,
+        core::ptr::addr_of_mut!(DUAL_DEST_B) as u64];
+    let data=core::ptr::addr_of!(__data_start) as u64;
+    let end=core::ptr::addr_of!(__bss_end) as u64;
+    let rp=core::ptr::addr_of!(VTD_ROOT) as u64;
+    let cp=core::ptr::addr_of!(VTD_CONTEXT) as u64;
+    for (i,&p) in pages.iter().enumerate(){
+        if p&4095!=0 || p<data || p+4096>end || !map.usable(p) || p==rp || p==cp || pages[..i].contains(&p){return false;}
+    }
+    let Ok(a)=edu::CanaryPair::new(pages[0],pages[1])else{return false;};
+    let Ok(b)=edu::CanaryPair::new(pages[2],pages[3])else{return false;};
+    let pairs=[a,b];
+    let pattern=|d:usize,i:usize|edu_pattern(i)^if d==0{0x1111_2222_3333_4444}else{0xaaaa_bbbb_cccc_dddd};
+    let read=|p:u64,i:usize|unsafe{core::ptr::read_volatile((p as *const u64).add(i))};
+    let write=|p:u64,i:usize,v:u64|unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)};
+    for d in 0..2{for i in 0..512{write(pages[2*d],i,pattern(d,i));write(pages[2*d+1],i,EDU_SENTINEL);}}
+    let verify=|mask:u8|(0..2).all(|d|(0..512).all(|i|
+        read(pages[2*d],i)==pattern(d,i) &&
+        read(pages[2*d+1],i)==if mask&(1<<d)!=0 && i<8{pattern(d,i)}else{EDU_SENTINEL}));
+    if !verify(0){return false;}
+    for d in 0..2{
+        let Some(i)=topology.find(pci_topology::Bdf{bus:0,device:4+d as u8,function:0})else{return false;};
+        let Some(node)=topology.nodes[i]else{return false;};
+        let result=fixture_pci_scope(||{
+            let transferred=fixture_mmio(map,bars[d],0x100000,|va|{
+                let enabled=pci_topology::enable_dual_edu_bus_master(topology,d,bars,fixture_pci_read,fixture_pci_write).is_ok();
+                let completed=if enabled{
+                    let mut device=EduMmio(va);
+                    edu::transfer(&mut device,pairs[d],edu::Direction::LoadSource,EDU_BUDGET).is_ok() &&
+                    edu::transfer(&mut device,pairs[d],edu::Direction::StoreDestination,EDU_BUDGET).is_ok()
+                }else{false};
+                let disabled=pci_topology::disable_bus_master(node,fixture_pci_read,fixture_pci_write).is_ok();
+                enabled && completed && disabled
+            });
+            let stable=pci_topology::dual_edu_bars(topology,fixture_pci_read)==Ok(bars);
+            transferred==Some(true) && stable
+        });
+        if !result || !verify((1u8<<(d+1))-1) || !fixture_fault_empty(map,false){return false;}
+        vtd_hex(b"BEE:VTD:DUAL:CONTROL_SID=",0x20+8*d as u64);
+        vtd_hex(b"BEE:VTD:DUAL:CONTROL_BAR=",bars[d]);
+        vtd_hex(b"BEE:VTD:DUAL:CONTROL_BYTES=",edu::CANARY_BYTES);
+    }
+    verify(3)
 }
