@@ -32,9 +32,9 @@ def run_case(name, expected):
     else:
         markers.extend(["BEE:MMAP:PASS",
                         "BEE:DMAR:INVENTORY:PASS" if name == "bee-dmar" else "BEE:DMAR:ABSENT",
-                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"] if name == "bee-dmar" else []),
+                        * (["BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS", "BEE:PCI:INVENTORY:PASS"] if name == "bee-dmar" else []),
                         "BEE:DMA:ASSIGNMENT:DISABLED","BEE:FRAMES:PASS","BEE:IRQ:PASS","BEE:IPC:SCHED:PASS","BEE:RING3:PASS","BEE:DOMAINS:PASS","BEE:LIFECYCLE:PASS","BEE:PREEMPT:PASS","BEE:FXCAP:PASS"])
-        if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT")) or (name != "bee-dmar" and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
+        if any(m in log for m in ("BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT")) or (name != "bee-dmar" and any(m in log for m in ("BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS"))):
             sys.exit(f"{name}: unexpected VT-d capability result")
         if any(m in log for m in ("BEE:DMAR:REJECT",
                 "BEE:DMAR:ABSENT" if name == "bee-dmar" else "BEE:DMAR:INVENTORY:PASS")):
