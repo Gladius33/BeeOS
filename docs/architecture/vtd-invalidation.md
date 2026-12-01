@@ -9,3 +9,9 @@ Next: integrate the sequence in the fixed Q35 boot path only after the coverage 
 Reference: Intel VT-d architecture specification, register descriptions CCMD, IOTLB, CAP, ECAP and GSTS (https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf).
 
 Résumé : invalidation globale ordonnée, bornée et vérifiée des caches de remappage ; pas encore d'activation matérielle ni d'autorisation DMA.
+
+## G05A.4b — activation protocol (host tests)
+
+The proposed `activate_deny_all` protocol rejects absent declared coverage or an invalid table snapshot before touching command registers. It runs the bounded global invalidations, checks the table snapshot and exact RTPS/root state again, issues TE once (without replaying SRTP), then polls for TES and checks root and tables again. On timeout, unexpected status or any post-command verification failure, do not disable, retry, assign, or reclaim: the caller must abort and retain the pinned tables. The coverage and table-verification inputs are explicit caller obligations, not independently enforced capabilities. This protocol is not yet invoked by the guest. Three additional host tests check gate failures, ordering, successful acknowledgement, late table corruption, timeout and foreign status.
+
+Guest integration requires a positive declared-coverage fixture as well as negative refusal tests; the existing QEMU explicit-scope profiles cannot prove catch-all routing. Do not silently relax the coverage gate. CI pending.
