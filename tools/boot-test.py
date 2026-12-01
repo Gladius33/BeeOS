@@ -40,10 +40,10 @@ def run_case(name, expected):
                         "BEE:VTD:CAPS:PASS", "BEE:VTD:ROOT:PASS",
                         "BEE:PCI:INVENTORY:PASS", "BEE:PCI:TOPOLOGY:PASS",
                         "BEE:PCI:BME:PASS", "BEE:PCI:BME_RECHECK:PASS",
-                        "BEE:DMAR:DECLARED_COVERAGE:REJECT"])
+                        "BEE:VTD:INVALIDATE:PASS", "BEE:DMAR:DECLARED_COVERAGE:REJECT"])
         forbidden = ("BEE:MMAP:REJECT", "BEE:DMAR:ABSENT", "BEE:DMAR:REJECT",
                      "BEE:VTD:REJECT", "BEE:VTD:ROOT:REJECT", "BEE:PCI:REJECT",
-                     "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT",
+                     "BEE:PCI:BME:REJECT", "BEE:PCI:BME_RECHECK:REJECT", "BEE:VTD:INVALIDATE:REJECT",
                      "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:DMAR:COVERAGE:UNPROVEN",
                      "BEE:VTD:TE:PASS", "BEE:DMA:ASSIGNMENT:DISABLED",
                      "BEE:FRAMES:PASS", "BEE:IRQ:PASS", "BEE:IPC:SCHED:PASS",
@@ -79,6 +79,10 @@ def run_case(name, expected):
         elif "BEE:BOOT:PASS" in log:
             sys.exit(f"{name}: forbidden access unexpectedly returned")
     if iommu:
+        drain = [int(l.split("=")[1], 16) for l in log.splitlines() if l.startswith("BEE:VTD:DRAIN_REQUESTS=")]
+        cap = [int(l.split("=")[1], 16) for l in log.splitlines() if l.startswith("BEE:VTD:CAP=")]
+        if len(drain)!=1 or len(cap)!=1 or drain[0] != (((cap[0]>>55)&1)|(((cap[0]>>54)&1)<<1)):
+            sys.exit(f"{name}: invalid drain request witness")
         for prefix in ("BEE:PCI:BUSES=", "BEE:PCI:DOWNSTREAM="):
             values = [int(l.split("=")[1], 16) for l in log.splitlines() if l.startswith(prefix)]
             if len(values) != 1 or (name == "bee-dmar-bridge" and values[0] < (2 if "BUSES" in prefix else 1)):
