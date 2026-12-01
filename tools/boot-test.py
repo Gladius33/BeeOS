@@ -46,16 +46,19 @@ def run_case(name, expected):
                      "BEE:FRAMES:PASS", "BEE:DMAR:DECLARED_COVERAGE:PASS", "BEE:IRQ:PASS"]
         if name == "bee-vtd-dual-lab":
             markers.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
-                            "BEE:PCI:BME_RECHECK:PASS", "BEE:VTD:INVALIDATE:PASS",
+                            "BEE:PCI:BME_RECHECK:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:INVALIDATE:PASS",
                             "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
             forbidden.append("BEE:VTD:DUAL:REJECT")
             ids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:PCI:BDF_ID=")]
             if len(ids)!=7 or ids.count(0x0400123411e8)!=1 or ids.count(0x0500123411e8)!=1:
                 sys.exit(f"{name}: dual identity evidence missing")
+            values = {k: [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith(f"BEE:VTD:DUAL:CONTROL_{k}=")] for k in ("SID","BAR","BYTES")}
+            if values["SID"]!=[0x20,0x28] or values["BYTES"]!=[64,64] or len(values["BAR"])!=2 or len(set(values["BAR"]))!=2 or any(p&0xfffff or not 0xc0000000<=p<=0xfeb00000 for p in values["BAR"]):
+                sys.exit(f"{name}: dual positive-control evidence invalid: {values}")
         else:
             markers.append("BEE:VTD:DUAL:REJECT")
             forbidden.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
-                              "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
+                              "BEE:VTD:INVALIDATE:PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:DUAL:INVENTORY_COMPLETE"])
         if any(m in log for m in forbidden) or r.returncode != expected or any(log.splitlines().count(m)!=1 for m in markers) or [log.index(m) for m in markers]!=sorted(log.index(m) for m in markers):
             sys.exit(f"{name}: dual fixture contract failed, exit={r.returncode}")
         print(f"{name}: PASS (exit {r.returncode})")
