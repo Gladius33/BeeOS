@@ -110,6 +110,42 @@ pub(crate) fn parse(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u32)->Result<
     }
     Ok(inv)
 }
+/// Audit direct endpoint scopes in the already validated single-unit lab table.
+/// No bridge traversal, aliases, interrupt scopes or requester authorization.
+/// Unsupported paths are rejected rather than guessed.
+pub(crate) fn direct_endpoints(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u32)
+    ->Result<[bool;256]> {
+    let inv=parse(r,a,n)?;
+    if inv.units.iter().flatten().count()!=1 || inv.reserved.iter().any(Option::is_some)
+        || inv.units[0].unwrap().segment!=0 {return Err(Error::Unsupported);}
+    let mut endpoints=[false;256];
+    let mut off=48;
+    while off<n {
+        let p=a+u64::from(off);
+        let tag=read::<4>(r,p)?;
+        let len=u32::from(u16at(&tag,2));
+        if u16at(&tag,0)!=0 || len<16 || len>n-off{return Err(Error::Format);}
+        let mut pos=16;
+        while pos<len {
+            if len-pos<8{return Err(Error::Format);}
+            let h=read::<8>(r,p+u64::from(pos))?;
+            if h[1]!=8 || h[5]!=0 || h[6]>31 || h[7]>7{return Err(Error::Unsupported);}
+            match h[0] {
+                1=>{
+                    let rid=usize::from(h[6])*8+usize::from(h[7]);
+                    if endpoints[rid]{return Err(Error::Duplicate);}
+                    endpoints[rid]=true;
+                },
+                // Interrupt-only scopes do not establish PCI DMA coverage.
+                3|4=>{},
+                _=>return Err(Error::Unsupported),
+            }
+            pos+=8;
+        }
+        off+=len;
+    }
+    Ok(endpoints)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +198,29 @@ mod tests {
         for i in 0..9u16 {let mut d=drhd(0xfed90000+u64::from(i)*4096,1);
             d[6..8].copy_from_slice(&i.to_le_bytes());rs.push(d);}
         assert_eq!(parse_bytes(&table(&rs)),Err(Error::Capacity));
+    }
+    fn scoped(scope:[u8;8])->Vec<u8>{
+        let mut d=drhd(0xfed90000,0);d[2]=24;d.extend_from_slice(&scope);d
+    }
+    fn endpoints(b:&[u8])->Result<[bool;256]>{
+        direct_endpoints(&mut |a,o:&mut[u8]|match b.get(a as usize..a as usize+o.len()){
+            Some(s)=>{o.copy_from_slice(s);true},None=>false},0,b.len() as u32)
+    }
+    #[test] fn direct_endpoint_not_interrupt_scope(){
+        let b=table(&[scoped([1,8,0,0,0,0,31,2])]);
+        let e=endpoints(&b).unwrap();assert!(e[250]);assert_eq!(e.iter().filter(|&&v|v).count(),1);
+        let b=table(&[scoped([3,8,0,0,1,0,31,2])]);
+        assert!(!endpoints(&b).unwrap().iter().any(|&v|v));
+    }
+    #[test] fn unsupported_bridge_and_bus(){
+        for scope in [[2,8,0,0,0,0,1,0],[1,8,0,0,0,1,1,0]]{
+            assert_eq!(endpoints(&table(&[scoped(scope)])),Err(Error::Unsupported));
+        }
+    }
+    #[test] fn duplicate_endpoint_rejected(){
+        let mut d=scoped([1,8,0,0,0,0,1,0]);d[2]=32;
+        d.extend_from_slice(&[1,8,0,0,0,0,1,0]);
+        assert_eq!(endpoints(&table(&[d])),Err(Error::Duplicate));
     }
     #[test] fn unreadable_and_overflow(){
         assert_eq!(parse(&mut |_,_|false,0,48),Err(Error::Io));

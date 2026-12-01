@@ -638,6 +638,8 @@ mod boot {
                     // is restored after the read-only inventory.
                     let saved:u32;
                     unsafe{asm!("in eax, dx",in("dx")0xcf8u16,out("eax")saved,options(nostack,preserves_flags));}
+                    let endpoints=dmar::direct_endpoints(&mut firmware_read,addr,n);
+                    let mut observed=[false;256];
                     let result=pci::scan(|address|{
                         let value:u32;
                         unsafe{
@@ -646,13 +648,31 @@ mod boot {
                         }
                         value
                     },|f|{
+                        let rid=usize::from(f.device)*8+usize::from(f.function);
+                        observed[rid]=true;
                         vtd_hex(b"BEE:PCI:BDF_ID=",(u64::from(f.device)<<40)|(u64::from(f.function)<<32)|(u64::from(f.vendor)<<16)|u64::from(f.product));
                         vtd_hex(b"BEE:PCI:CLASS_CMD=",(u64::from(f.class)<<24)|(u64::from(f.header)<<16)|u64::from(f.command));
                         true
                     });
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     match result{
-                        Ok(n) if n>0=>{vtd_hex(b"BEE:PCI:COUNT=",u64::from(n));line(b"BEE:PCI:INVENTORY:PASS");},
+                        Ok(n) if n>0=>{vtd_hex(b"BEE:PCI:COUNT=",u64::from(n));line(b"BEE:PCI:INVENTORY:PASS");
+                    // Diagnostic only: even a matching scope does not prove DMA
+                    // coverage (aliases, bridges and platform exceptions remain).
+                    match endpoints {
+                        Ok(scopes)=>{
+                            let mut matched=0u64;let mut absent=0u64;
+                            for i in 0..256 {
+                                if scopes[i] {
+                                    if observed[i]{matched+=1;}else{absent+=1;}
+                                }
+                            }
+                            vtd_hex(b"BEE:DMAR:DIRECT_MATCH=",matched);
+                            vtd_hex(b"BEE:DMAR:DIRECT_ABSENT=",absent);
+                        },
+                        Err(_)=>line(b"BEE:DMAR:DIRECT_UNSUPPORTED"),
+                    }
+                    line(b"BEE:DMAR:COVERAGE:UNPROVEN");},
                         _=>{line(b"BEE:PCI:REJECT");finish(false);}
                     }
                 },

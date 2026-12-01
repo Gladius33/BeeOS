@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — G05A.3b.2a (partial)
+- Correlate direct bus-zero DMAR endpoint scopes with observed PCI functions; reject duplicate endpoints and unsupported paths in the diagnostic parser. Interrupt scopes do not establish DMA coverage.
+- Three host tests; guest reports matching and absent endpoints or unsupported topology. Coverage remains explicitly unproven; translation stays disabled. CI pending.
+- G05A.3b.1 merged in PR #23; CI 46572818306 passed.
+
 ## Unreleased — G05A.3b.1 (partial)
 - Scan all 256 bus-zero PCI functions via legacy configuration mechanism 1 in the fixed Q35 lab; report identity, class, header and command bits without modifying device configuration. Restore address latch.
 - Five host tests and mandatory guest inventory witness. No bridge traversal, bus-master disable, requester coverage or translation enable. CI pending.
