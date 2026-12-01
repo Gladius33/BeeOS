@@ -1,0 +1,118 @@
+//! Test-only primary fault record inspection for the fixed legacy Q35 lab.
+//! Intel VT-d FRCD, FSTS and CAP register descriptions; no generic handler.
+use crate::vtd_root::Registers;
+const GSTS:usize=0x1c;
+const FSTS:usize=0x34;
+const RTPS:u32=1<<30;
+const TES:u32=1<<31;
+const PPF:u32=1<<1;
+const VALID:u64=1<<63;
+const READ:u64=1<<62;
+const EDU_SID:u16=0x20;
+const CONTEXT_ABSENT:u64=2<<32;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Error{Profile,State,Foreign,Overflow,Unstable,Timeout,Clear}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Direction{Read,Write}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct Fault{pub address:u64,pub direction:Direction,pub source:u16}
+fn layout(r:&mut impl Registers,enabled:bool)->Result<crate::vtd::Capabilities,Error>{
+    let status=r.read32(GSTS);
+    if status!=(RTPS|if enabled{TES}else{0}){return Err(Error::State);}
+    // Decode immutable CAP/ECAP layout separately from the already checked
+    // exact current state. Do not treat active translation as foreign here.
+    let ver=r.read32(0);let cap=r.read64(8);let ecap=r.read64(16);
+    crate::vtd::decode(crate::vtd::Registers{version:ver,cap,ecap,status:RTPS})
+        .map_err(|_|Error::Profile)
+}
+fn snapshot(r:&mut impl Registers,enabled:bool)->Result<Option<(usize,u64,u64)>,Error>{
+    let c=layout(r,enabled)?;
+    let status=r.read32(FSTS);
+    // Only PPF and its index are permitted; overflow/other errors invalidate
+    // evidence. A stale index with no pending record is harmless.
+    if status&!0xff02!=0{return Err(Error::Overflow);}
+    let mut found=None;
+    for i in 0..usize::from(c.fault_records){
+        let offset=usize::from(c.fault_offset)+16*i;
+        let high=r.read64(offset+8);
+        if high&VALID==0{continue;}
+        let low=r.read64(offset);
+        if r.read64(offset+8)!=high{return Err(Error::Unstable);}
+        if found.is_some(){return Err(Error::Foreign);}
+        found=Some((offset,low,high));
+    }
+    if r.read32(FSTS)!=status || found.is_some()!=(status&PPF!=0){
+        return Err(Error::Unstable);
+    }
+    Ok(found)
+}
+pub(crate) fn require_empty(r:&mut impl Registers,enabled:bool)->Result<(),Error>{
+    if snapshot(r,enabled)?.is_some(){Err(Error::Foreign)}else{Ok(())}
+}
+/// A single matching fault with a previously empty log is required.
+/// Clear only the validated record's W1C bit, then recheck the full log.
+/// This does not establish absence of other collapsed hardware requests.
+pub(crate) fn take_edu_denial(r:&mut impl Registers,page:u64,direction:Direction,budget:u32)
+    ->Result<Fault,Error>{
+    if page&4095!=0 || !(0x100000..0x200000).contains(&page){return Err(Error::Profile);}
+    for _ in 0..budget{
+        if let Some((offset,low,high))=snapshot(r,true)?{
+            let expected=VALID|CONTEXT_ABSENT|u64::from(EDU_SID)|
+                if direction==Direction::Read{READ}else{0};
+            if high!=expected || low!=page{return Err(Error::Foreign);}
+            r.write64(offset+8,VALID);
+            if require_empty(r,true).is_err(){return Err(Error::Clear);}
+            return Ok(Fault{address:page,direction,source:EDU_SID});
+        }
+        core::hint::spin_loop();
+    }
+    Err(Error::Timeout)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    struct Fake{status:u32,fsts:u32,low:u64,high:u64,second:u64,writes:Vec<(usize,u64)>,stuck:bool}
+    impl Fake{
+        fn new()->Self{Self{status:RTPS|TES,fsts:PPF,low:0x120000,
+            high:VALID|CONTEXT_ABSENT|u64::from(EDU_SID),second:0,writes:Vec::new(),stuck:false}}
+    }
+    impl Registers for Fake{
+        fn read32(&mut self,o:usize)->u32{match o{0=>0x10,GSTS=>self.status,FSTS=>self.fsts,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{
+            8=>2|(6<<8)|(47<<16)|(0x22<<24)|(1<<40),16=>0xf<<8,
+            0x220=>self.low,0x228=>self.high,0x230=>0,0x238=>self.second,_=>panic!()}}
+        fn write32(&mut self,_:usize,_:u32){panic!()}
+        fn write64(&mut self,o:usize,v:u64){
+            assert_eq!((o,v),(0x228,VALID));self.writes.push((o,v));
+            if !self.stuck{self.high&=!VALID;self.fsts&=!PPF;}
+        }
+    }
+    #[test]fn exact_fault_and_w1c_only(){
+        let mut f=Fake::new();
+        assert_eq!(take_edu_denial(&mut f,0x120000,Direction::Write,3),
+            Ok(Fault{address:0x120000,direction:Direction::Write,source:0x20}));
+        assert_eq!(f.writes,vec![(0x228,VALID)]);
+        assert_eq!(require_empty(&mut f,true),Ok(()));
+        let mut f=Fake::new();f.high|=READ;
+        assert!(take_edu_denial(&mut f,0x120000,Direction::Read,3).is_ok());
+    }
+    #[test]fn foreign_or_overflow_is_never_cleared(){
+        for mode in 0..6{
+            let mut f=Fake::new();
+            match mode{0=>f.high^=1,1=>f.low+=4096,2=>f.high|=READ,
+                3=>f.fsts|=1,4=>f.second=VALID,5=>f.high^=3<<32,_=>unreachable!()}
+            assert!(take_edu_denial(&mut f,0x120000,Direction::Write,3).is_err());
+            assert!(f.writes.is_empty());
+        }
+    }
+    #[test]fn no_fault_or_stuck_record_is_not_a_denial_witness(){
+        let mut f=Fake::new();f.high=0;f.fsts=0;
+        assert_eq!(take_edu_denial(&mut f,0x120000,Direction::Write,3),Err(Error::Timeout));
+        assert!(f.writes.is_empty());
+        let mut f=Fake::new();f.stuck=true;
+        assert_eq!(take_edu_denial(&mut f,0x120000,Direction::Write,3),Err(Error::Clear));
+        assert_eq!(f.writes.len(),1);
+        let mut f=Fake::new();f.status=RTPS;
+        assert_eq!(take_edu_denial(&mut f,0x120000,Direction::Write,3),Err(Error::State));
+    }
+}
