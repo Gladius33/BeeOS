@@ -173,7 +173,20 @@ pub(crate) fn dual_edu_bars(topology:&Topology,mut read:impl FnMut(u32)->u32)->R
 /// aperture and dedicated pages, and MUST disable/read back BME on exit.
 pub(crate) fn enable_edu_bus_master(node:Node,expected_bar:u64,
     mut read:impl FnMut(u32)->u32,mut write_command:impl FnMut(u32,u16))->Result<(),Error>{
-    if edu_bar(node,&mut read)?!=expected_bar{return Err(Error::Invalid);}
+    enable_edu_at(node,4,expected_bar,&mut read,&mut write_command)
+}
+/// Enable only one of the two exact laboratory endpoints, and only after
+/// both BARs and the full disabled topology have been revalidated.
+pub(crate) fn enable_dual_edu_bus_master(topology:&Topology,index:usize,bars:[u64;2],
+    mut read:impl FnMut(u32)->u32,mut write_command:impl FnMut(u32,u16))->Result<(),Error>{
+    if index>=2 || dual_edu_bars(topology,&mut read)?!=bars{return Err(Error::Invalid);}
+    let slot=4+index as u8;
+    let node=topology.nodes[topology.find(Bdf{bus:0,device:slot,function:0}).ok_or(Error::Missing)?].ok_or(Error::Missing)?;
+    enable_edu_at(node,slot,bars[index],&mut read,&mut write_command)
+}
+fn enable_edu_at(node:Node,slot:u8,expected_bar:u64,
+    mut read:impl FnMut(u32)->u32,mut write_command:impl FnMut(u32,u16))->Result<(),Error>{
+    if edu_bar_at(node,slot,&mut read)?!=expected_bar{return Err(Error::Invalid);}
     let id=address(node.bdf,0).ok_or(Error::Invalid)?;
     let cmd=address(node.bdf,4).ok_or(Error::Invalid)?;
     let bar=address(node.bdf,0x10).ok_or(Error::Invalid)?;
@@ -297,6 +310,21 @@ mod tests{
         assert!(dual_edu_bars(&t,|a|if a==0x80002804{0x107}else{dual_bar_fixture(a)}).is_err());
         assert!(dual_edu_bars(&t,|a|if a==0x80002800{0x11111234}else{dual_bar_fixture(a)}).is_err());
         assert!(dual_edu_bars(&t,|a|if a==0x80002810{0xfed00000}else{dual_bar_fixture(a)}).is_err());
+    }
+    #[test]fn dual_enable_changes_only_selected_command(){
+        use core::cell::Cell;
+        let t=Topology::scan(dual_bar_fixture).unwrap();
+        let cmd=[Cell::new(0x103u16),Cell::new(0x103u16)];
+        let read=|a|match a{0x80002004=>u32::from(cmd[0].get()),0x80002804=>u32::from(cmd[1].get()),_=>dual_bar_fixture(a)};
+        let bars=[0xfea00000,0xfeb00000];
+        assert_eq!(enable_dual_edu_bus_master(&t,1,bars,read,|a,v|{
+            assert_eq!(a,0x80002804);cmd[1].set(v);
+        }),Ok(()));
+        assert_eq!((cmd[0].get(),cmd[1].get()),(0x103,0x107));
+        assert!(enable_dual_edu_bus_master(&t,0,bars,read,|_,_|panic!()).is_err());
+        cmd[1].set(0x103);
+        assert!(enable_dual_edu_bus_master(&t,2,bars,read,|_,_|panic!()).is_err());
+        assert!(enable_dual_edu_bus_master(&t,0,[bars[1],bars[0]],read,|_,_|panic!()).is_err());
     }
     #[test]fn dual_bar_recheck_rejects_late_change(){
         let t=Topology::scan(dual_bar_fixture).unwrap();

@@ -818,9 +818,12 @@ mod boot {
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
                     if fixture==2{
-                        // This first dual fixture is deliberately inventory-only.
-                        // Leave TE off, every BME clear, and never enter ordinary boot.
-                        if declared_coverage || !vtd_apply_root(&map,false){
+                        // Fixed positive controls before translation. Never enter ordinary boot.
+                        if declared_coverage || !fixture_dual_controls(&map,&topology){
+                            line(b"BEE:VTD:DUAL:REJECT");finish(false);
+                        }
+                        line(b"BEE:VTD:DUAL:CONTROL_PASS");
+                        if !vtd_apply_root(&map,false){
                             line(b"BEE:VTD:DUAL:REJECT");finish(false);
                         }
                         line(b"BEE:VTD:INVALIDATE:PASS");

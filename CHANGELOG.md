@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.6c
+- PR #49 dual-domain model merged, CI 46634907772 passed (123 host tests). PR #50 immutable dual inventory fixture merged, CI 46649805356 passed (124 host tests and 17 QEMU cases, including missing second EDU and ordinary refusal). PR #51 dual BAR guard merged, CI 46649900386 passed (125 host tests). No two active domains yet.
+- Proposed dual positive controls before TE, two distinct buffer pairs and complete canary checks, exact BME cleanup and BAR rechecks. CI pending; no P0 closure.
+
 ## Unreleased — G05A.6b.5 verified laboratory permissions
 - PR #47 merged 717d063: CI 46634308236 passed, 119 host tests and QEMU read-only positive load/denied write, write-only positive store/denied read, exact cold permission faults, warm write integrity and acknowledged final unpublication. A warm denied write produced no new FRCD record in this QEMU run; the cold fault witness remains mandatory. No warm read isolation claim, physical qualification, allocator reuse or P0 closure.
 
