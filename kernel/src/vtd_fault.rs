@@ -106,6 +106,15 @@ pub(crate) fn take_dual_unmapped(r:&mut impl Registers,requester:DualRequester,
     direction:Direction,budget:u32)->Result<Fault,Error>{
     take_exact_fault(r,requester.sid(),crate::vtd_mapping::IOVA,direction,CONTEXT_ABSENT,budget)
 }
+/// Require a second-level permission fault from the requesting EDU at
+/// the exact other domain's data-frame address used as IOVA.
+pub(crate) fn take_dual_peer_denial(r:&mut impl Registers,plan:&crate::vtd_mapping::DualPlan,
+    requester:DualRequester,direction:Direction,budget:u32)->Result<Fault,Error>{
+    let d=match requester{DualRequester::A=>0,DualRequester::B=>1};
+    let address=plan.peer_iova(d).ok_or(Error::Profile)?;
+    let reason=match direction{Direction::Write=>WRITE_PERMISSION,Direction::Read=>READ_PERMISSION};
+    take_exact_fault(r,requester.sid(),address,direction,reason,budget)
+}
 fn take_exact_fault(r:&mut impl Registers,sid:u16,page:u64,direction:Direction,reason:u64,budget:u32)
     ->Result<Fault,Error>{
     for _ in 0..budget{
@@ -224,6 +233,24 @@ mod tests{
                         2=>f.high^=READ,3=>f.high^=7<<32,4=>f.second=VALID,5=>f.high|=1<<61,_=>unreachable!()}
                     assert!(take_dual_unmapped(&mut f,requester,direction,3).is_err());
                     assert!(f.writes.is_empty());
+                }
+            }
+        }
+    }
+    #[test]fn dual_peer_fault_authenticates_requester_address_direction_and_reason(){
+        use crate::vtd_mapping::{DualPlan,Rights};
+        let plan=DualPlan::new([0x110000,0x111000,0x112000,0x113000,0x114000,0x115000,
+            0x116000,0x117000,0x118000,0x119000],[Rights::ReadWrite;2],2,39,256).unwrap();
+        for (d,req) in [DualRequester::A,DualRequester::B].into_iter().enumerate(){
+            let address=plan.peer_iova(d).unwrap();
+            for (dir,reason,bits) in [(Direction::Write,WRITE_PERMISSION,0),(Direction::Read,READ_PERMISSION,READ)]{
+                for mode in 0..7{
+                    let mut f=Fake::new();f.low=address;f.high=VALID|reason|bits|u64::from(req.sid());
+                    match mode{0=>{},1=>f.high|=QEMU_NO_PASID_PV,2=>f.high^=8,
+                        3=>f.low=crate::vtd_mapping::IOVA,4=>f.high^=READ,
+                        5=>f.high=VALID|CONTEXT_ABSENT|bits|u64::from(req.sid()),6=>f.second=VALID,_=>unreachable!()}
+                    assert_eq!(take_dual_peer_denial(&mut f,&plan,req,dir,3).is_ok(),mode<2);
+                    assert_eq!(f.writes.len(),usize::from(mode<2));
                 }
             }
         }
