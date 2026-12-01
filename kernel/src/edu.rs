@@ -51,6 +51,17 @@ pub(crate) fn transfer_selective(r:&mut impl Registers,direction:Direction,budge
     };
     transfer_fixed(r,src,dst,dir,budget)
 }
+/// Fixed-plan negative probe only. Caller verifies exact fixture identity,
+/// pinned page ownership, active translation and independent fault evidence.
+pub(crate) fn transfer_probe(r:&mut impl Registers,plan:crate::vtd_mapping::Plan,
+    probe:crate::vtd_mapping::Probe,direction:Direction,budget:u32)->Result<(),Error>{
+    let address=plan.probe_iova(probe).ok_or(Error::Address)?;
+    let (src,dst,dir)=match direction{
+        Direction::LoadSource=>(address,BUFFER,0),
+        Direction::StoreDestination=>(BUFFER,address,TO_RAM),
+    };
+    transfer_fixed(r,src,dst,dir,budget)
+}
 fn transfer_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64,budget:u32)
     ->Result<(),Error>{
     if budget==0{return Err(Error::Timeout);}

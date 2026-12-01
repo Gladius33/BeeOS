@@ -10,6 +10,12 @@ const VALID:u64=1<<63;
 const READ:u64=1<<62;
 const EDU_SID:u16=0x20;
 const CONTEXT_ABSENT:u64=2<<32;
+const WRITE_PERMISSION:u64=5<<32;
+const READ_PERMISSION:u64=6<<32;
+// Fixed Q35 legacy fixture: QEMU may serialize PCI_NO_PASID as all
+// ones in the low 16 bits of the invalid PV field (PP remains clear).
+// Do not accept a present PASID, arbitrary PV values or foreign bits.
+const QEMU_NO_PASID_PV:u64=0xffff<<40;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Error{Profile,State,Foreign,Overflow,Unstable,Timeout,Clear}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -46,6 +52,10 @@ fn snapshot(r:&mut impl Registers,enabled:bool)->Result<Option<(usize,u64,u64)>,
     }
     Ok(found)
 }
+/// Read-only diagnostic snapshot; never clears an unexpected record.
+pub(crate) fn diagnostic(r:&mut impl Registers)->Result<Option<(u64,u64)>,Error>{
+    snapshot(r,true).map(|record|record.map(|(_,low,high)|(low,high)))
+}
 pub(crate) fn require_empty(r:&mut impl Registers,enabled:bool)->Result<(),Error>{
     if snapshot(r,enabled)?.is_some(){Err(Error::Foreign)}else{Ok(())}
 }
@@ -55,11 +65,25 @@ pub(crate) fn require_empty(r:&mut impl Registers,enabled:bool)->Result<(),Error
 pub(crate) fn take_edu_denial(r:&mut impl Registers,page:u64,direction:Direction,budget:u32)
     ->Result<Fault,Error>{
     if page&4095!=0 || !(0x100000..0x200000).contains(&page){return Err(Error::Profile);}
+    take_edu_fault(r,page,direction,CONTEXT_ABSENT,budget)
+}
+/// The exact fixed-plan probe must report a second-level permission fault.
+/// A context-absent fault would not demonstrate a selective mapping.
+pub(crate) fn take_edu_selective_denial(r:&mut impl Registers,plan:crate::vtd_mapping::Plan,
+    probe:crate::vtd_mapping::Probe,direction:Direction,budget:u32)->Result<Fault,Error>{
+    let page=plan.probe_iova(probe).ok_or(Error::Profile)?;
+    let reason=match direction{Direction::Write=>WRITE_PERMISSION,Direction::Read=>READ_PERMISSION};
+    take_edu_fault(r,page,direction,reason,budget)
+}
+fn take_edu_fault(r:&mut impl Registers,page:u64,direction:Direction,reason:u64,budget:u32)
+    ->Result<Fault,Error>{
     for _ in 0..budget{
         if let Some((offset,low,high))=snapshot(r,true)?{
-            let expected=VALID|CONTEXT_ABSENT|u64::from(EDU_SID)|
+            let expected=VALID|reason|u64::from(EDU_SID)|
                 if direction==Direction::Read{READ}else{0};
-            if high!=expected || low!=page{return Err(Error::Foreign);}
+            let exact=high==expected || ((reason==WRITE_PERMISSION || reason==READ_PERMISSION) &&
+                high==expected|QEMU_NO_PASID_PV);
+            if !exact || low!=page{return Err(Error::Foreign);}
             r.write64(offset+8,VALID);
             if require_empty(r,true).is_err(){return Err(Error::Clear);}
             return Ok(Fault{address:page,direction,source:EDU_SID});
@@ -104,6 +128,30 @@ mod tests{
             assert!(take_edu_denial(&mut f,0x120000,Direction::Write,3).is_err());
             assert!(f.writes.is_empty());
         }
+    }
+    #[test]fn selective_denial_requires_exact_permission_reason_and_iova(){
+        use crate::vtd_mapping::{Plan,Probe,Rights,IOVA};
+        let plan=Plan::new([0x110000,0x120000,0x130000,0x140000,0x150000,0x160000],
+            Rights::ReadWrite,2,39,256).unwrap();
+        for (dir,reason,bits) in [(Direction::Write,WRITE_PERMISSION,0),(Direction::Read,READ_PERMISSION,READ)]{
+            let mut f=Fake::new();f.low=IOVA+4096;
+            f.high=VALID|reason|bits|u64::from(EDU_SID);
+            assert!(take_edu_selective_denial(&mut f,plan,Probe::Upper,dir,3).is_ok());
+            assert_eq!(f.writes,vec![(0x228,VALID)]);
+            let mut f=Fake::new();f.low=IOVA+4096;
+            f.high=VALID|reason|bits|u64::from(EDU_SID)|QEMU_NO_PASID_PV;
+            assert!(take_edu_selective_denial(&mut f,plan,Probe::Upper,dir,3).is_ok());
+            for mode in 0..7{
+                let mut f=Fake::new();f.low=IOVA+4096;f.high=VALID|reason|bits|u64::from(EDU_SID);
+                match mode{0=>f.high=VALID|CONTEXT_ABSENT|bits|u64::from(EDU_SID),
+                    1=>f.high^=READ,2=>f.high^=1,3=>f.low=IOVA,4=>f.fsts|=1,5=>f.high|=1<<40,6=>f.high|=1<<61,_=>unreachable!()}
+                assert!(take_edu_selective_denial(&mut f,plan,Probe::Upper,dir,3).is_err());
+                assert!(f.writes.is_empty());
+            }
+        }
+        let mut f=Fake::new();
+        assert_eq!(take_edu_selective_denial(&mut f,plan,Probe::Table(5),Direction::Write,3),Err(Error::Profile));
+        assert!(f.writes.is_empty());
     }
     #[test]fn no_fault_or_stuck_record_is_not_a_denial_witness(){
         let mut f=Fake::new();f.high=0;f.fsts=0;
