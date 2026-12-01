@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — G05A.6d model evidence
+- G05A.6d.1 merged ddeb331 (#66), CI 46752672863 passed (144 host tests and existing QEMU suite); conservative PCIe extended capability-chain model only. G05A.6d.2 (#67, f0926e7), CI 46752792134 passed (145 host tests and existing QEMU suite); exact requester/alias group claims bound to independently supplied observations. G05A.6d.3 (#68, 56efdaa), CI 46752737497 passed (145 host tests and existing QEMU suite); source/vector/destination and slot-bound generation lifecycle, quarantine on incomplete revocation. Both latter models reconciled on the new main, combined CI pending. No live ECAM, routing provenance, IRTE programming, interrupt delivery or physical proof; P0 remains open.
+
+## Unreleased — G05A.6c.11–13 verified evidence
+- PR #62 merged ecc792b: CI 46658989416 passed (133 host tests). QEMU witnessed zero readback of a permanently pinned frame, reassignment to the same fixed requester, fresh roundtrip and exact denied read/write after final revocation. No general allocator reuse.
+- PR #63 merged efa30d2: CI 46659134492 passed (138 host tests). Serialized software model rejects stale/foreign grants and completion tickets; generation and sequence overflow, timeout and failed scrub quarantine. Assumes unique monitor-owned slot identity and trusted platform observations; does not encode generations in PCI transactions.
+- PR #64 merged 3781111: CI 46659569547 passed (135 host tests on its branch). QEMU witnessed overlapping RUN lifetimes of the two EDU load commands and of the two store commands, busy-revoke refusal and unchanged translation/canary readback. This is not a measurement of physically simultaneous bus transactions or successful revocation during outstanding traffic. Both devices are disabled before normal context changes. All P0 and physical qualification obligations remain open. Combined-tree CI pending.
+
 ## Unreleased — G05A.6c.11
 - PR #61 merged 3e0587b, final CI 46654801075 passed. Proposed scrub, verified zero readback and static reassignment of the same pinned A frame after acknowledged revocation and drain requests, fresh challenge, then final revoke and exact old-IOVA denial. CI pending. No allocator reuse, arbitrary endpoint drain or physical qualification.
 
