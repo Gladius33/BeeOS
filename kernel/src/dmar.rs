@@ -208,7 +208,7 @@ pub(crate) fn direct_endpoints(r:&mut impl FnMut(u64,&mut [u8])->bool,a:u64,n:u3
 /// INCLUDE_PCI_ALL covers the entire declared segment, not just enumerated
 /// BDFs. Explicit scopes alone cannot establish that unseen requester IDs
 /// are routed here. This is not a hardware routing or DMA isolation proof.
-pub(crate) fn declared_requester_gate(a:&ScopeAudit,observed:usize)->Result<(),Error>{
+pub(crate) fn declared_requester_gate(a:&ScopeAudit,observed:usize)->Result<()>{
     if observed==0 || !a.include_all || a.missing!=0 ||
         a.matched.checked_add(a.observed_unlisted)!=Some(observed){
         return Err(Error::Unsupported);
