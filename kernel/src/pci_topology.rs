@@ -107,7 +107,7 @@ mod tests{
         assert_eq!(t.resolve(0,&[(6,0)]),Err(Error::Missing));
     }
     #[test]fn invalid_bus_windows(){
-        for value in [0x00030201,0x00030000,0x00020300,0x00030100] {
+        for value in [0x00030201,0x00030000,0x00020300,0x00000100] {
             assert!(Topology::scan(|a|if a==0x80000818{value}else{fixture(a)}).is_err());
         }
     }
