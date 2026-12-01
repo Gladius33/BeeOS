@@ -20,6 +20,8 @@ mod pci;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod pci_topology;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod vtd_fault;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_work;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod smp_frames;
