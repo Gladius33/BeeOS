@@ -383,3 +383,120 @@ mod tests{
         assert_eq!(address(Bdf{bus:3,device:32,function:0},0),None);
     }
 }
+
+// G05A.6d.2 — bounded alias ownership model. Intel VT-d architecture:
+// source identifiers select context entries. Inputs are trusted routing
+// evidence, not merely a PCI scan; completeness and hardware provenance
+// remain obligations of M. No device is assigned by this model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct RequesterClaim {
+    pub sid: u16,
+    pub group: u16,
+    pub domain: u16,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum AliasError { Capacity, Invalid, Conflict, Coverage }
+
+#[allow(dead_code)]
+pub(crate) fn check_requester_claims(
+    observed: &[u16],
+    claims: &[RequesterClaim],
+) -> Result<(), AliasError> {
+    const LIMIT: usize = 256;
+    if observed.is_empty() || claims.is_empty() { return Err(AliasError::Coverage); }
+    if observed.len() > LIMIT || claims.len() > LIMIT { return Err(AliasError::Capacity); }
+    // Both sets are exact and canonical; duplicates are errors, never ignored.
+    for (i, sid) in observed.iter().enumerate() {
+        if observed[..i].contains(sid) { return Err(AliasError::Invalid); }
+        if !claims.iter().any(|c| c.sid == *sid) { return Err(AliasError::Coverage); }
+    }
+    for (i, claim) in claims.iter().enumerate() {
+        if claim.group == 0 || claim.domain == 0 { return Err(AliasError::Invalid); }
+        if !observed.contains(&claim.sid) { return Err(AliasError::Coverage); }
+        for previous in &claims[..i] {
+            if previous.sid == claim.sid { return Err(AliasError::Conflict); }
+            // All aliases in one independently established isolation group
+            // must resolve to one domain. Different groups may share a domain.
+            if previous.group == claim.group && previous.domain != claim.domain {
+                return Err(AliasError::Conflict);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod alias_claim_tests {
+    use super::*;
+    fn c(sid: u16, group: u16, domain: u16) -> RequesterClaim {
+        RequesterClaim { sid, group, domain }
+    }
+    #[test]
+    fn complete_alias_group_and_independent_domain() {
+        assert_eq!(check_requester_claims(&[0x20, 0x21, 0x28],
+            &[c(0x20,1,1),c(0x21,1,1),c(0x28,2,2)]), Ok(()));
+    }
+    #[test]
+    fn alias_cannot_cross_domains_or_groups() {
+        assert_eq!(check_requester_claims(&[0x20,0x21],
+            &[c(0x20,1,1),c(0x21,1,2)]), Err(AliasError::Conflict));
+        assert_eq!(check_requester_claims(&[0x20],
+            &[c(0x20,1,1),c(0x20,2,2)]), Err(AliasError::Conflict));
+    }
+    #[test]
+    fn missing_extra_duplicate_and_reserved_claims() {
+        assert_eq!(check_requester_claims(&[1,2], &[c(1,1,1)]), Err(AliasError::Coverage));
+        assert_eq!(check_requester_claims(&[1], &[c(1,1,1),c(2,1,1)]), Err(AliasError::Coverage));
+        assert_eq!(check_requester_claims(&[1,1], &[c(1,1,1)]), Err(AliasError::Invalid));
+        assert_eq!(check_requester_claims(&[1], &[c(1,0,1)]), Err(AliasError::Invalid));
+        assert_eq!(check_requester_claims(&[1], &[c(1,1,0)]), Err(AliasError::Invalid));
+        assert_eq!(check_requester_claims(&[], &[]), Err(AliasError::Coverage));
+    }
+    #[test]
+    fn capacity_is_checked_before_traversal() {
+        assert_eq!(check_requester_claims(&[0;257], &[c(0,1,1)]), Err(AliasError::Capacity));
+        assert_eq!(check_requester_claims(&[0], &[c(0,1,1);257]), Err(AliasError::Capacity));
+    }
+}
+
+// Independently established group membership must be checked as well as SID
+// coverage. A proposed assignment must not invent a separate group for an
+// alias. The evidence still needs authenticated, complete routing provenance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct RequesterEvidence { pub sid: u16, pub group: u16 }
+
+#[allow(dead_code)]
+pub(crate) fn check_routing_evidence(
+    observed: &[RequesterEvidence], claims: &[RequesterClaim],
+) -> Result<(), AliasError> {
+    if observed.len() > 256 || claims.len() > 256 { return Err(AliasError::Capacity); }
+    let mut ids = [0u16; 256];
+    for (i, entry) in observed.iter().enumerate() {
+        if entry.group == 0 { return Err(AliasError::Invalid); }
+        ids[i] = entry.sid;
+        let claim = claims.iter().find(|c| c.sid == entry.sid)
+            .ok_or(AliasError::Coverage)?;
+        if claim.group != entry.group { return Err(AliasError::Conflict); }
+    }
+    check_requester_claims(&ids[..observed.len()], claims)
+}
+
+#[cfg(test)]
+mod routing_evidence_tests {
+    use super::*;
+    #[test]
+    fn assignment_cannot_split_a_measured_group() {
+        let observed = [RequesterEvidence {sid: 0x20, group: 1},
+                        RequesterEvidence {sid: 0x21, group: 1}];
+        let first = RequesterClaim {sid: 0x20, group: 1, domain: 1};
+        let second = RequesterClaim {sid: 0x21, group: 2, domain: 2};
+        assert_eq!(check_routing_evidence(&observed, &[first, second]), Err(AliasError::Conflict));
+        let same_group = RequesterClaim {group: 1, ..second};
+        assert_eq!(check_routing_evidence(&observed, &[first, same_group]), Err(AliasError::Conflict));
+        let safe = RequesterClaim {domain: 1, ..same_group};
+        assert_eq!(check_routing_evidence(&observed, &[first, safe]), Ok(()));
+    }
+}
