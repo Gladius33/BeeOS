@@ -85,6 +85,25 @@ impl Topology {
         false
     }
 }
+
+/// Clear only PCI Command.BME using a 16-bit write (never write W1C Status).
+/// Caller owns the configuration latch and excludes concurrent writers.
+/// Snapshot evidence only: does not prove outstanding transactions drained.
+pub(crate) fn disable_bus_master(
+    node: Node, mut read: impl FnMut(u32)->u32,
+    mut write_command: impl FnMut(u32,u16),
+)->Result<bool,Error>{
+    let id_addr=address(node.bdf,0).ok_or(Error::Invalid)?;
+    let cmd_addr=address(node.bdf,4).ok_or(Error::Invalid)?;
+    let id=u32::from(node.info.vendor)|(u32::from(node.info.product)<<16);
+    if read(id_addr)!=id{return Err(Error::Missing);}
+    let before=read(cmd_addr) as u16;
+    if before==u16::MAX{return Err(Error::Invalid);}
+    let target=before & !4;
+    if before!=target{write_command(cmd_addr,target);}
+    if read(id_addr)!=id || read(cmd_addr) as u16!=target{return Err(Error::Invalid);}
+    Ok(before!=target)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -117,6 +136,24 @@ mod tests{
         }else{fixture(a)});
         assert!(matches!(x,Err(Error::Ambiguous)));
         assert!(matches!(Topology::scan(|a|match a&255{0=>0x12348086,_=>0}),Err(Error::Capacity)));
+    }
+    #[test]fn bus_master_clear_preserves_other_bits(){
+        use core::cell::Cell;
+        let t=Topology::scan(fixture).unwrap();
+        let node=t.nodes[0].unwrap();
+        let command=Cell::new(0x107u16);
+        let writes=Cell::new(0);
+        let read=|a|if a&255==0{0x12348086}else{0xabcd0000|u32::from(command.get())};
+        let write=|a,v|{assert_eq!(a&255,4);writes.set(writes.get()+1);command.set(v);};
+        assert_eq!(disable_bus_master(node,read,write),Ok(true));
+        assert_eq!(command.get(),0x103);
+        assert_eq!(disable_bus_master(node,read,write),Ok(false));
+        assert_eq!(writes.get(),1);
+    }
+    #[test]fn bus_master_stuck_or_missing_rejected(){
+        let node=Topology::scan(fixture).unwrap().nodes[0].unwrap();
+        assert_eq!(disable_bus_master(node,fixture,|_,_|{}),Err(Error::Invalid));
+        assert_eq!(disable_bus_master(node,|_|u32::MAX,|_,_|panic!()),Err(Error::Missing));
     }
     #[test]fn bdf_address(){
         assert_eq!(address(Bdf{bus:3,device:4,function:7},252),Some(0x800327fc));
