@@ -532,9 +532,9 @@ impl QiActivation {
             .map_err(|_|QiEnableError::Profile)?;
         if !caps.queued_invalidation{return Err(QiEnableError::Profile);}
         let before=r.read32(GSTS);
-        if !matches!(before,RTPS) && before!=RTPS|TES{return Err(QiEnableError::State);}
+        if before!=RTPS && before!=(RTPS|TES){return Err(QiEnableError::State);}
         if r.read64(ROOT_ADDR)!=root || r.read64(IQH)!=0 || r.read64(IQT)!=0 ||
-            r.read64(IQA)!=0 || r.read32(QI_FSTS)!=0{return Err(QiEnableError::State);}
+            r.read64(IQA)!=0 || r.read32(QI_FSTS)&!0xff00!=0{return Err(QiEnableError::State);}
         if !verified_zero_and_pinned(){return Err(QiEnableError::Memory);}
         // QS=0 (256 slots), DW=0 (128-bit descriptors), no reserved bits.
         r.write64(IQT,0);
@@ -546,7 +546,7 @@ impl QiActivation {
         r.write32(GCMD,(before&TES)|QIES);
         for _ in 0..budget{
             let s=r.read32(GSTS);
-            if r.read32(QI_FSTS)!=0 || r.read64(ROOT_ADDR)!=root{return Err(QiEnableError::State);}
+            if r.read32(QI_FSTS)&!0xff00!=0 || r.read64(ROOT_ADDR)!=root{return Err(QiEnableError::State);}
             if s==before|QIES{
                 if r.read64(IQA)!=queue || r.read64(IQH)!=0 || r.read64(IQT)!=0 ||
                     !verified_zero_and_pinned(){return Err(QiEnableError::Readback);}
