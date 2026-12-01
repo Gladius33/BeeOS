@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — G05A.6b.5 verified laboratory permissions
+- PR #47 merged 717d063: CI 46634308236 passed, 119 host tests and QEMU read-only positive load/denied write, write-only positive store/denied read, exact cold permission faults, warm write integrity and acknowledged final unpublication. A warm denied write produced no new FRCD record in this QEMU run; the cold fault witness remains mandatory. No warm read isolation claim, physical qualification, allocator reuse or P0 closure.
+
 ## Unreleased — G05A.6b.4 verified laboratory evidence
 - PR #45 merged ebdca1c: CI 46633255972 passed, 116 host tests, 14 exact read/write permission denials for adjacent IOVAs and five table-address IOVAs with unchanged full table and data canaries.
 - PR #46 merged f901df4: CI 46633266108 and reconciled CI 46633808530 passed; 117 host tests on the identical experimental tree, fresh positive round trip immediately before context removal, then exact absent-context faults on both directions of the old IOVA after acknowledged invalidation. Static laboratory pages remain pinned, no allocator reuse.
