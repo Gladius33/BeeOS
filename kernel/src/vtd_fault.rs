@@ -90,16 +90,34 @@ pub(crate) fn take_edu_revoked(r:&mut impl Registers,direction:Direction,budget:
 }
 fn take_edu_fault(r:&mut impl Registers,page:u64,direction:Direction,reason:u64,budget:u32)
     ->Result<Fault,Error>{
+    take_exact_fault(r,EDU_SID,page,direction,reason,budget)
+}
+/// Exact fixed dual-laboratory identities, not arbitrary PCI requester IDs.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum DualRequester{A,B}
+impl DualRequester{
+    fn sid(self)->u16{match self{Self::A=>0x20,Self::B=>0x28}}
+}
+/// An absent-context witness at the fixed lab IOVA. Useful before publication
+/// or after revocation. A fault from the other EDU never counts or gets cleared.
+#[allow(dead_code)]
+pub(crate) fn take_dual_unmapped(r:&mut impl Registers,requester:DualRequester,
+    direction:Direction,budget:u32)->Result<Fault,Error>{
+    take_exact_fault(r,requester.sid(),crate::vtd_mapping::IOVA,direction,CONTEXT_ABSENT,budget)
+}
+fn take_exact_fault(r:&mut impl Registers,sid:u16,page:u64,direction:Direction,reason:u64,budget:u32)
+    ->Result<Fault,Error>{
     for _ in 0..budget{
         if let Some((offset,low,high))=snapshot(r,true)?{
-            let expected=VALID|reason|u64::from(EDU_SID)|
+            let expected=VALID|reason|u64::from(sid)|
                 if direction==Direction::Read{READ}else{0};
             let exact=high==expected || ((reason==WRITE_PERMISSION || reason==READ_PERMISSION) &&
                 high==expected|QEMU_NO_PASID_PV);
             if !exact || low!=page{return Err(Error::Foreign);}
             r.write64(offset+8,VALID);
             if require_empty(r,true).is_err(){return Err(Error::Clear);}
-            return Ok(Fault{address:page,direction,source:EDU_SID});
+            return Ok(Fault{address:page,direction,source:sid});
         }
         core::hint::spin_loop();
     }
@@ -190,6 +208,24 @@ mod tests{
             let mut f=Fake::new();f.low=crate::vtd_mapping::IOVA+4096;f.high|=bits;
             assert_eq!(take_edu_revoked(&mut f,dir,3),Err(Error::Foreign));
             assert!(f.writes.is_empty());
+        }
+    }
+    #[test]fn dual_fault_rejects_other_requester_without_clearing(){
+        use crate::vtd_mapping::IOVA;
+        for (requester,sid,other) in [(DualRequester::A,0x20u16,0x28u16),(DualRequester::B,0x28,0x20)]{
+            for direction in [Direction::Read,Direction::Write]{
+                let bits=if direction==Direction::Read{READ}else{0};
+                let mut f=Fake::new();f.low=IOVA;f.high=VALID|CONTEXT_ABSENT|bits|u64::from(sid);
+                assert_eq!(take_dual_unmapped(&mut f,requester,direction,3),Ok(Fault{address:IOVA,direction,source:sid}));
+                assert_eq!(f.writes,vec![(0x228,VALID)]);
+                for mode in 0..6{
+                    let mut f=Fake::new();f.low=IOVA;f.high=VALID|CONTEXT_ABSENT|bits|u64::from(sid);
+                    match mode{0=>f.high=VALID|CONTEXT_ABSENT|bits|u64::from(other),1=>f.low+=4096,
+                        2=>f.high^=READ,3=>f.high^=7<<32,4=>f.second=VALID,5=>f.high|=1<<61,_=>unreachable!()}
+                    assert!(take_dual_unmapped(&mut f,requester,direction,3).is_err());
+                    assert!(f.writes.is_empty());
+                }
+            }
         }
     }
     #[test]fn no_fault_or_stuck_record_is_not_a_denial_witness(){
