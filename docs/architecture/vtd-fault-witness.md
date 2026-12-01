@@ -1,0 +1,5 @@
+# VT-d primary fault witness — G05A.5e
+
+Status: host protocol proposed; CI pending. Require exact legacy RTPS/TES state, decode the bounded CAP/ECAP register layout, inspect every fault record and reject overflow, multiple records or unstable status. For the controlled EDU device at SID 0x0020, require the exact page address, request direction and context-not-present fault reason. Only after matching the record write its W1C valid bit, then recheck the complete fault log. No fault, wrong fault or stuck clear cannot count as denial. Establish an empty log before each transfer. Device commands and canaries must independently prove that the request was issued and memory remained unchanged. This witness cannot prove absence of additional collapsed requests. No generic fault handler, physical qualification or P0 closure.
+
+Reference: Intel VT-d architecture specification, FSTS and FRCD register descriptions and legacy fault reason encodings (https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf).
