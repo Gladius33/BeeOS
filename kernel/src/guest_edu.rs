@@ -296,8 +296,71 @@ fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
             else{b"BEE:EDU:REVOKED_READ_IOVA="},fault.address);
     }
     line(b"BEE:EDU:REVOKED_IOVA:PASS");
+    if !fixture_edu_rights(map,topology,f,pages,plan){return false;}
     vtd_hex(b"BEE:EDU:SELECTIVE_IOVA=",vtd_mapping::IOVA);
     vtd_hex(b"BEE:EDU:SELECTIVE_PA=",pages[5]);
     vtd_hex(b"BEE:EDU:SELECTIVE_BYTES=",edu::CANARY_BYTES);
+    true
+}
+
+// Same statically pinned frame and tables; no allocator handoff or reuse.
+// Each rights change is made with an absent context after acknowledged
+// invalidation. The exact fixed Q35/EDU fixture remains the sole caller.
+fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    f:&FixtureEdu,pages:[u64;6],old:vtd_mapping::Plan)->bool{
+    use vtd_mapping::Rights;
+    if unsafe{bee_vtd_fixture()}!=1{return false;}
+    let read=|p:u64,i:usize|unsafe{core::ptr::read_volatile((p as *const u64).add(i))};
+    let write=|p:u64,i:usize,v:u64|unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)};
+    let invalidate=||fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+        vtd_root::invalidate_active_lab(&mut VtdMmio(va),pages[0],1_000_000).is_ok())==Some(true);
+    let stable=||fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) &&
+        fixture_fault_empty(map,true);
+    let flush=||unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));};
+    let publish=|previous:vtd_mapping::Plan,next:vtd_mapping::Plan|->bool{
+        if !stable() || !previous.verify(false,read){return false;}
+        write(pages[4],0,next.word(4,0,false).unwrap());
+        if !next.verify(false,read){return false;}
+        write(pages[1],65,next.word(1,65,true).unwrap());flush();
+        write(pages[1],64,next.word(1,64,true).unwrap());flush();
+        next.verify(true,read) && invalidate() && next.verify(true,read) && stable()
+    };
+    let unpublish=|plan:vtd_mapping::Plan|->bool{
+        if !stable() || !plan.verify(true,read){return false;}
+        write(pages[1],64,0);flush();write(pages[1],65,0);flush();
+        plan.verify(false,read) && invalidate() && plan.verify(false,read) && stable()
+    };
+    let ro=old.with_rights(Rights::Read);
+    let wo=old.with_rights(Rights::Write);
+    let pattern=|i:usize|edu_pattern(i)^0x9246_1ab3_5678_def0;
+    let source_ok=|| (0..512).all(|i|read(f.source as u64,i)==edu_pattern(i));
+    if !publish(old,ro){return false;}
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),pattern(i));}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
+        !stable() || !ro.verify(true,read) || !source_ok() ||
+        !(0..512).all(|i|read(pages[5],i)==pattern(i)){return false;}
+    unsafe{for i in 0..512{core::ptr::write_volatile(f.destination.add(i),EDU_SENTINEL);}}
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+            vtd_fault::take_edu_rights_denial(&mut VtdMmio(va),ro,vtd_fault::Direction::Write,1_000_000).is_ok())!=Some(true) ||
+        !stable() || !ro.verify(true,read) || !fixture_canary_check(f,false) ||
+        !unpublish(ro){return false;}
+    line(b"BEE:EDU:READ_ONLY_WRITE_DENIED");
+    if !publish(ro,wo){return false;}
+    // The device SRAM must still hold the fresh pattern loaded under RO.
+    // The subsequent successful WO store proves the earlier RO load.
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveStore) ||
+        !stable() || !wo.verify(true,read) || !source_ok() ||
+        !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}){return false;}
+    line(b"BEE:EDU:READ_ONLY_LOAD_PASS");
+    line(b"BEE:EDU:WRITE_ONLY_STORE_PASS");
+    if !fixture_edu_run(map,topology,f,FixtureTransfer::SelectiveLoad) ||
+        fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+            vtd_fault::take_edu_rights_denial(&mut VtdMmio(va),wo,vtd_fault::Direction::Read,1_000_000).is_ok())!=Some(true) ||
+        !stable() || !wo.verify(true,read) || !source_ok() ||
+        !(0..512).all(|i|read(pages[5],i)==if i<8{pattern(i)}else{EDU_SENTINEL}) ||
+        !unpublish(wo){return false;}
+    line(b"BEE:EDU:WRITE_ONLY_READ_DENIED");
+    line(b"BEE:EDU:RIGHTS_MATRIX:PASS");
     true
 }
