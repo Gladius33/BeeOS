@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.6b (partial)
+- Propose a fixed EDU-only three-level translation of IOVA 0x400000 to one pinned data page, with active context/IOTLB acknowledgements, new-pattern 64-byte load/store witness, full table readback and terminal unpublication. CI pending. No adjacent-page or second-requester denial witness yet; no page reuse, production assignment or P0 closure.
+- PR #39 positive control, PR #41 table model and PR #42 deny-all fault witnesses merged. QEMU evidence is not physical qualification.
+
 ## Unreleased — G05A.5g
 - Proposed positive DMA control on isolated Q35/EDU: two dedicated pinned pages, fixed 64-byte load/store, full source/destination verification, reserved UC aperture and exact BME enable/cleanup. Empty VT-d fault log before/after, independent topology recheck, and only then live TE. No denial witness yet; CI pending.
 - PRs #32–38 merged with successful CI. #36 exercised real emulated TE acknowledgement; no production coverage or physical isolation claim.
