@@ -544,25 +544,27 @@ fn dual_transition(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
             plan.transition(&mut a,from,to).is_ok()
     })==Some(true) && fixture_fault_empty(map,true)
 }
-fn dual_selected_pattern(d:usize,i:usize)->u64{dual_pattern(d,i)^0x963c_725a_c581_0fed}
+fn dual_selected_pattern(d:usize,i:usize,epoch:u8)->u64{
+    dual_pattern(d,i)^0x963c_725a_c581_0fed^(u64::from(epoch)*0x0101_0101_0101_0101)
+}
 fn dual_selected_canaries(p:[u64;4],states:[u8;2])->bool{
     (0..2).all(|d|(0..512).all(|i|
         dual_read(p[2*d],i)==dual_pattern(d,i) &&
         dual_read(p[2*d+1],i)==match states[d]{
             0=>EDU_SENTINEL,
-            1=>dual_selected_pattern(d,i),
-            2 if i<8=>dual_selected_pattern(d,i),
-            2=>EDU_SENTINEL,
+            1|3|5=>dual_selected_pattern(d,i,(states[d]-1)/2),
+            2|4|6 if i<8=>dual_selected_pattern(d,i,(states[d]-2)/2),
+            2|4|6=>EDU_SENTINEL,
             _=>!EDU_SENTINEL,
         }))
 }
 fn dual_selected_roundtrip(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
-    bars:[u64;2],plan:&vtd_mapping::DualPlan,mask:u8,d:usize,states:&mut [u8;2])->bool{
-    if d>=2 || mask&(1<<d)==0 || !plan.verify(mask,dual_read) ||
+    bars:[u64;2],plan:&vtd_mapping::DualPlan,mask:u8,d:usize,epoch:u8,states:&mut [u8;2])->bool{
+    if d>=2 || epoch>2 || mask&(1<<d)==0 || !plan.verify(mask,dual_read) ||
         !dual_selected_canaries(dual_pages(),*states) || !fixture_fault_empty(map,true){return false;}
     let p=dual_pages();
-    for i in 0..512{dual_write(p[2*d+1],i,dual_selected_pattern(d,i));}
-    states[d]=1;
+    for i in 0..512{dual_write(p[2*d+1],i,dual_selected_pattern(d,i,epoch));}
+    states[d]=2*epoch+1;
     if !fixture_dual_run(map,topology,bars,d,|dev|
         edu::transfer_selective(dev,edu::Direction::LoadSource,EDU_BUDGET).is_ok()) ||
         !plan.verify(mask,dual_read) || !fixture_fault_empty(map,true) ||
@@ -571,7 +573,7 @@ fn dual_selected_roundtrip(map:&memory::MemoryMap<'_>,topology:&pci_topology::To
     states[d]=0;
     if !fixture_dual_run(map,topology,bars,d,|dev|
         edu::transfer_selective(dev,edu::Direction::StoreDestination,EDU_BUDGET).is_ok()){return false;}
-    states[d]=2;
+    states[d]=2*epoch+2;
     plan.verify(mask,dual_read) && fixture_fault_empty(map,true) && dual_selected_canaries(p,*states)
 }
 fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
@@ -600,7 +602,7 @@ fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Top
     line(b"BEE:VTD:DUAL:PUBLISHED_PASS");
     let mut states=[0;2];
     for d in 0..2{
-        if !dual_selected_roundtrip(map,topology,bars,&plan,3,d,&mut states){return false;}
+        if !dual_selected_roundtrip(map,topology,bars,&plan,3,d,0,&mut states){return false;}
         vtd_hex(b"BEE:VTD:DUAL:SELECTED_SID=",0x20+8*d as u64);
         vtd_hex(b"BEE:VTD:DUAL:SELECTED_PA=",p[2*d+1]);
         vtd_hex(b"BEE:VTD:DUAL:SELECTED_IOVA=",vtd_mapping::IOVA);
@@ -627,8 +629,45 @@ fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Top
         }
     }
     line(b"BEE:VTD:DUAL:PEER_DENIAL_PASS");
+    // Re-prime A after the negative probes so its SRAM contains a known
+    // fresh pattern and the exact IOVA has recently been translated.
+    if !dual_selected_roundtrip(map,topology,bars,&plan,3,0,1,&mut states) ||
+        !dual_transition(map,topology,bars,&plan,3,2){return false;}
+    for i in 0..512{dual_write(p[1],i,EDU_SENTINEL);}
+    states[0]=0;
+    if !dual_revoked_probe(map,topology,bars,&plan,2,0,&states){return false;}
+    // B remains mapped and gets a distinct new positive challenge while A
+    // remains absent. No claim about uninterrupted in-flight traffic.
+    if !dual_selected_roundtrip(map,topology,bars,&plan,2,1,1,&mut states){return false;}
+    vtd_hex(b"BEE:VTD:DUAL:PEER_SURVIVOR_SID=",0x28);
+    // Remove B after its fresh positive challenge and verify both directions.
+    if !dual_transition(map,topology,bars,&plan,2,0){return false;}
+    for i in 0..512{dual_write(p[3],i,EDU_SENTINEL);}
+    states[1]=0;
+    if !dual_revoked_probe(map,topology,bars,&plan,0,1,&states){return false;}
+    line(b"BEE:VTD:DUAL:INDEPENDENT_REVOKE_PASS");
     // All pages remain pinned. No allocator reuse or concurrent traffic.
-    dual_transition(map,topology,bars,&plan,3,2) &&
-        dual_transition(map,topology,bars,&plan,2,0) &&
-        dual_selected_canaries(p,states)
+    plan.verify(0,dual_read) && dual_selected_canaries(p,states)
+}
+fn dual_revoked_probe(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
+    bars:[u64;2],plan:&vtd_mapping::DualPlan,mask:u8,d:usize,states:&[u8;2])->bool{
+    if d>=2 || mask&(1<<d)!=0 || states[d]!=0{return false;}
+    let requester=if d==0{vtd_fault::DualRequester::A}else{vtd_fault::DualRequester::B};
+    for (dir,fault_dir) in [(edu::Direction::StoreDestination,vtd_fault::Direction::Write),
+        (edu::Direction::LoadSource,vtd_fault::Direction::Read)]{
+        if !plan.verify(mask,dual_read) || !fixture_fault_empty(map,true) ||
+            !dual_selected_canaries(dual_pages(),*states) ||
+            !fixture_dual_run(map,topology,bars,d,|dev|
+                edu::transfer_selective(dev,dir,EDU_BUDGET).is_ok()){return false;}
+        let fault=fixture_mmio(map,vtd::LAB_BASE,4096,|va|
+            vtd_fault::take_dual_unmapped(&mut VtdMmio(va),requester,fault_dir,1_000_000).ok()).flatten();
+        let Some(fault)=fault else{return false;};
+        if !plan.verify(mask,dual_read) || !fixture_fault_empty(map,true) ||
+            !dual_selected_canaries(dual_pages(),*states){return false;}
+        vtd_hex(if fault_dir==vtd_fault::Direction::Write{b"BEE:VTD:DUAL:REVOKED_WRITE_SID="}
+            else{b"BEE:VTD:DUAL:REVOKED_READ_SID="},u64::from(fault.source));
+        vtd_hex(b"BEE:VTD:DUAL:REVOKED_IOVA=",fault.address);
+        vtd_hex(b"BEE:VTD:DUAL:REVOKED_MASK=",u64::from(mask));
+    }
+    true
 }
