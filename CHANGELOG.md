@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.4c
+- Execute bounded global context and IOTLB invalidation against the real emulated VT-d registers while translation remains disabled; verify pinned deny-all tables and remove the private UC MMIO mapping. Both Q35 refusal cases now require the invalidation witness and drain flags consistent with CAP. CI pending.
+- PR #28 merged after validating exact coverage refusal in QEMU; PR #29 merged after successful host and guest checks. Neither closes P0-DMA.
+
 ## Unreleased — G05A.3b.3c (partial)
 - Require the single segment-zero DRHD to declare INCLUDE_PCI_ALL, with no missing explicit PCI scope and consistent observed counts, after independent PCI BME recheck. Both QEMU IOMMU profiles emit explicit scopes without INCLUDE_PCI_ALL and must stop at the exact coverage refusal marker; two new host tests include a synthetic positive catch-all. A positive guest fixture is still required. CI pending.
 - G05A.3b.3b merged in PR #27; CI 46621861438 passed. Firmware declaration is not verified physical routing, alias coverage, transaction drain or DMA isolation. Translation and device assignment remain disabled.
