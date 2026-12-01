@@ -507,6 +507,56 @@ mod boot {
         vtd_hex(b"BEE:VTD:ROOT_PA=",rp);
         protections_ok()
     }
+    // Real Q35 register invalidation witness, still with TE off. The
+    // firmware coverage gate remains mandatory for any later activation.
+    fn vtd_invalidate_root(map:&memory::MemoryMap<'_>)->bool {
+        let root=core::ptr::addr_of_mut!(VTD_ROOT).cast::<u64>();
+        let context=core::ptr::addr_of_mut!(VTD_CONTEXT).cast::<u64>();
+        let rp=root as u64;let cp=context as u64;
+        let Ok(pointer)=vtd_root::context_pointer(rp,cp)else{return false;};
+        let data=core::ptr::addr_of!(__data_start) as u64;
+        let end=core::ptr::addr_of!(__bss_end) as u64;
+        if [rp,cp].iter().any(|&p|p<data || p+4096>end || !map.usable(p))
+            || !map.excludes_usable(vtd::LAB_BASE,4096) || !protections_ok(){return false;}
+        let flags:u64;
+        unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
+        if flags&(1<<9)!=0 || unsafe{core::arch::x86_64::__cpuid(1)}.edx&(1<<16)==0{return false;}
+        let pat:u32;
+        unsafe{asm!("rdmsr",in("ecx")0x277u32,out("eax")pat,out("edx")_,options(nomem,nostack));}
+        if pat>>24!=0{return false;}
+        let verify=||unsafe{(0..512).all(|i|core::ptr::read_volatile(context.add(i))==0 &&
+            core::ptr::read_volatile(root.add(i))==vtd_root::expected_word(i,pointer))};
+        let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
+        let va=0x200000usize;
+        let result=unsafe{
+            if core::ptr::read_volatile(pte)!=0 || !verify(){return false;}
+            asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));
+            core::ptr::write_volatile(pte,vtd::LAB_BASE|3|8|16|(1u64<<63));
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            let result=vtd_root::invalidate_global(&mut VtdMmio(va),rp,1_000_000);
+            core::ptr::write_volatile(pte,0);
+            asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+            if core::ptr::read_volatile(pte)!=0 || !verify(){return false;}
+            result
+        };
+        match result {
+            Ok(w)=>{
+                vtd_hex(b"BEE:VTD:DRAIN_REQUESTS=",u64::from(w.read_drain_requested)|
+                    (u64::from(w.write_drain_requested)<<1));
+                protections_ok()
+            },
+            Err(e)=>{
+                line(match e{
+                    vtd_root::InvalidateError::Profile=>b"BEE:VTD:INVALIDATE_PROFILE",
+                    vtd_root::InvalidateError::State=>b"BEE:VTD:INVALIDATE_STATE",
+                    vtd_root::InvalidateError::Busy=>b"BEE:VTD:INVALIDATE_BUSY",
+                    vtd_root::InvalidateError::Timeout=>b"BEE:VTD:INVALIDATE_TIMEOUT",
+                    vtd_root::InvalidateError::Granularity=>b"BEE:VTD:INVALIDATE_GRANULARITY",
+                });
+                false
+            }
+        }
+    }
     static REVOKE:revocation::Revocation=revocation::Revocation::new();
     #[no_mangle]
     extern "C" fn bee_revoke_begin(mask:u64)->u64 {
@@ -727,6 +777,8 @@ mod boot {
                     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
+                    if !vtd_invalidate_root(&map){line(b"BEE:VTD:INVALIDATE:REJECT");finish(false);}
+                    line(b"BEE:VTD:INVALIDATE:PASS");
                     if !declared_coverage{line(b"BEE:DMAR:DECLARED_COVERAGE:REJECT");finish(false);}
                     line(b"BEE:DMAR:DECLARED_COVERAGE:PASS");
                     line(b"BEE:DMAR:COVERAGE:UNPROVEN");
