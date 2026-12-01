@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — G05A.6b.3
+- PR #43 and #44 merged: 114 host tests, positive selective 64-byte IOVA round trip and terminal unpublication passed in QEMU CI 46632082869.
+- Proposed 14 live selective read/write probes: two neighboring IOVAs and five table addresses used as IOVAs, exact EDU SID/permission fault and unchanged full tables/canaries after each. CI pending. No second-requester experiment, granular permission matrix, dynamic reuse or physical qualification.
+
 ## Unreleased — G05A.6b (partial)
 - Propose a fixed EDU-only three-level translation of IOVA 0x400000 to one pinned data page, with active context/IOTLB acknowledgements, new-pattern 64-byte load/store witness, full table readback and terminal unpublication. CI pending. No adjacent-page or second-requester denial witness yet; no page reuse, production assignment or P0 closure.
 - PR #39 positive control, PR #41 table model and PR #42 deny-all fault witnesses merged. QEMU evidence is not physical qualification.
