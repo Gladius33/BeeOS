@@ -849,7 +849,15 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         for n in 1..=129{
             match producer.submit(&mut r,&mut m,(3<<30)|(1<<26),1_000_000){
                 Ok(v) if v==n=>{},
-                e=>{line(match e{
+                e=>{use vtd_root::Registers;
+                    vtd_hex(b"BEE:QI:FAIL_NONCE=",u64::from(n));
+                    vtd_hex(b"BEE:QI:FAIL_GSTS=",u64::from(r.read32(0x1c)));
+                    vtd_hex(b"BEE:QI:FAIL_FSTS=",u64::from(r.read32(0x34)));
+                    vtd_hex(b"BEE:QI:FAIL_IQA=",r.read64(0x90));
+                    vtd_hex(b"BEE:QI:FAIL_IQH=",r.read64(0x80));
+                    vtd_hex(b"BEE:QI:FAIL_IQT=",r.read64(0x88));
+                    vtd_hex(b"BEE:QI:FAIL_ROOT=",r.read64(0x20));
+                    line(match e{
                     Err(vtd_root::QiSubmitError::State)=>b"BEE:QI:SUBMIT_STATE",
                     Err(vtd_root::QiSubmitError::Memory)=>b"BEE:QI:SUBMIT_MEMORY",
                     Err(vtd_root::QiSubmitError::Timeout)=>b"BEE:QI:SUBMIT_TIMEOUT",
