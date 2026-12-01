@@ -440,6 +440,67 @@ mod boot {
             Some(regs)
         }
     }
+    // G05A.6d.7: fixed Q35 guest only, before AP startup and with IRQs masked.
+    // The Q35 MCH PCIEXBAR (offset 0x60) must independently agree with MCFG.
+    // Never use a firmware-provided arbitrary MMIO address.
+    fn ecam_lab_witness(map:&memory::MemoryMap<'_>, topology:&pci_topology::Topology)->bool {
+        const BASE:u64=0xb000_0000;
+        const END:u64=0xc000_0000;
+        let flags:u64;
+        unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
+        if flags&(1<<9)!=0 || !protections_ok() || !map.excludes_usable(BASE,END-BASE) ||
+            unsafe{core::arch::x86_64::__cpuid(1)}.edx&(1<<16)==0 {return false;}
+        let pat:u32;
+        unsafe{asm!("rdmsr",in("ecx")0x277u32,out("eax")pat,out("edx")_,options(nomem,nostack));}
+        if pat>>24!=0{return false;}
+        let saved:u32;
+        unsafe{asm!("in eax, dx",in("dx")0xcf8u16,out("eax")saved,options(nostack,preserves_flags));}
+        let read_cfg=|a:u32|->u32{
+            let value:u32;
+            unsafe{
+                asm!("out dx, eax",in("dx")0xcf8u16,in("eax")a,options(nostack,preserves_flags));
+                asm!("in eax, dx",in("dx")0xcfcu16,out("eax")value,options(nostack,preserves_flags));
+            }
+            value
+        };
+        let mch=read_cfg(0x80000000);
+        let lo=read_cfg(0x80000060);let hi=read_cfg(0x80000064);
+        unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
+        if mch!=0x29c08086 || lo!=0xb0000001 || hi!=0{return false;}
+        let Ok(ecam)=acpi::Ecam::discover(&mut firmware_read,|a,b|a==BASE && b==END)
+            else{return false;};
+        let read=|addr:u64|->Option<u32>{
+            if !(BASE..END).contains(&addr) || addr&3!=0{return None;}
+            let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
+            let va=0x200000usize;
+            unsafe{
+                if core::ptr::read_volatile(pte)!=0{return None;}
+                // Supervisor read-only, NX, PAT index 3 (UC).
+                core::ptr::write_volatile(pte,(addr&!4095)|1|8|16|(1u64<<63));
+                asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+                let value=core::ptr::read_volatile((va+(addr&4095) as usize) as *const u32);
+                core::ptr::write_volatile(pte,0);
+                asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
+                if core::ptr::read_volatile(pte)!=0{return None;}
+                Some(value)
+            }
+        };
+        if ecam.address(0,0,0,0).and_then(read)!=Some(mch){return false;}
+        for slot in [4,5] {
+            let bdf=pci_topology::Bdf{bus:0,device:slot,function:0};
+            let Some(i)=topology.find(bdf)else{return false;};
+            let Some(n)=topology.nodes[i]else{return false;};
+            let id=u32::from(n.info.vendor)|(u32::from(n.info.product)<<16);
+            if id!=0x11e81234 ||
+                ecam.address(0,slot,0,0).and_then(read)!=Some(id) ||
+                ecam.address(0,slot,0,4).and_then(read).map(|v|v as u16)!=Some(n.info.command&!4) ||
+                ecam.address(0,slot,0,0).and_then(read)!=Some(id){return false;}
+        }
+        // Recheck hardware aperture and host identity after MMIO reads.
+        let same=read_cfg(0x80000000)==mch && read_cfg(0x80000060)==lo && read_cfg(0x80000064)==hi;
+        unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
+        same && protections_ok()
+    }
     // Statically pinned kernel-owned pages, outside the 2–4 MiB frame arena.
     // Never reclaim, even after an uncertain command completion.
     static mut VTD_ROOT:vtd_root::Table=vtd_root::Table::zero();
@@ -818,6 +879,10 @@ mod boot {
                     if recheck.is_err(){line(b"BEE:PCI:BME_RECHECK:REJECT");finish(false);}
                     line(b"BEE:PCI:BME_RECHECK:PASS");
                     if fixture==2{
+                        if !ecam_lab_witness(&map,&topology){
+                            line(b"BEE:ECAM:REJECT");finish(false);
+                        }
+                        line(b"BEE:ECAM:IDENTITY_PASS");
                         // Fixed positive controls before translation. Never enter ordinary boot.
                         if declared_coverage || !fixture_dual_controls(&map,&topology){
                             line(b"BEE:VTD:DUAL:REJECT");finish(false);
