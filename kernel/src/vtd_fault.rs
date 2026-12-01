@@ -71,6 +71,11 @@ pub(crate) fn take_edu_selective_denial(r:&mut impl Registers,plan:crate::vtd_ma
     let reason=match direction{Direction::Write=>WRITE_PERMISSION,Direction::Read=>READ_PERMISSION};
     take_edu_fault(r,page,direction,reason,budget)
 }
+/// Reissue the exact previously granted IOVA only after acknowledged
+/// context removal. An absent-context fault is required, not a PTE fault.
+pub(crate) fn take_edu_revoked(r:&mut impl Registers,direction:Direction,budget:u32)->Result<Fault,Error>{
+    take_edu_fault(r,crate::vtd_mapping::IOVA,direction,CONTEXT_ABSENT,budget)
+}
 fn take_edu_fault(r:&mut impl Registers,page:u64,direction:Direction,reason:u64,budget:u32)
     ->Result<Fault,Error>{
     for _ in 0..budget{
@@ -143,6 +148,20 @@ mod tests{
         let mut f=Fake::new();
         assert_eq!(take_edu_selective_denial(&mut f,plan,Probe::Table(5),Direction::Write,3),Err(Error::Profile));
         assert!(f.writes.is_empty());
+    }
+    #[test]fn revoked_iova_requires_context_absence_not_permission_fault(){
+        for dir in [Direction::Write,Direction::Read]{
+            let bits=if dir==Direction::Read{READ}else{0};
+            let mut f=Fake::new();f.low=crate::vtd_mapping::IOVA;f.high|=bits;
+            assert!(take_edu_revoked(&mut f,dir,3).is_ok());
+            let mut f=Fake::new();f.low=crate::vtd_mapping::IOVA;
+            f.high=VALID|bits|u64::from(EDU_SID)|if dir==Direction::Read{READ_PERMISSION}else{WRITE_PERMISSION};
+            assert_eq!(take_edu_revoked(&mut f,dir,3),Err(Error::Foreign));
+            assert!(f.writes.is_empty());
+            let mut f=Fake::new();f.low=crate::vtd_mapping::IOVA+4096;f.high|=bits;
+            assert_eq!(take_edu_revoked(&mut f,dir,3),Err(Error::Foreign));
+            assert!(f.writes.is_empty());
+        }
     }
     #[test]fn no_fault_or_stuck_record_is_not_a_denial_witness(){
         let mut f=Fake::new();f.high=0;f.fsts=0;
