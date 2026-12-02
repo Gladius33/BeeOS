@@ -462,7 +462,7 @@ impl QiPair {
         let next=|p:u16|(p+16)&4095;
         let second=next(tail);let next_tail=next(second);
         if second==head || next_tail==head{return Err(QiError::Full);}
-        Ok(Self{iec:[4,0],wait:[(u64::from(nonce)<<32)|(1<<6)|5,status],
+        Ok(Self{iec:[4,0],wait:[(u64::from(nonce)<<32)|(1<<5)|5,status],
             first:tail,second,next_tail})
     }
     pub(crate) fn verify(&self,first:[u64;2],second:[u64;2])->Result<(),QiError>{
@@ -474,7 +474,7 @@ mod qi_pair_tests{
     use super::*;
     #[test]fn exact_descriptor_encoding(){
         let p=QiPair::new(0x110000,0x120004,0x12345678,0,0).unwrap();
-        assert_eq!(p.iec,[4,0]);assert_eq!(p.wait,[0x1234567800000045,0x120004]);
+        assert_eq!(p.iec,[4,0]);assert_eq!(p.wait,[0x1234567800000025,0x120004]);
         assert_eq!((p.first,p.second,p.next_tail),(0,16,32));
         assert_eq!(p.verify(p.iec,p.wait),Ok(()));
     }
