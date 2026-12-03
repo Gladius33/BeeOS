@@ -251,7 +251,7 @@ impl MsiCapability {
                     let ctrl=(h>>16) as u16;
                     // Disabled, MME=0, no per-vector masking or extended
                     // message data, only standard 32/64-bit layouts.
-                    if ctrl&!0x008e!=0{return Err(MsiStageError::State);}
+                    if ctrl&!0x008e!=0 || ((ctrl>>1)&7)>5{return Err(MsiStageError::State);}
                     let wide=ctrl&0x80!=0;let count=if wide{4}else{3};
                     if index+count>64 || (index+1..index+count).any(|i|seen[i]||used[i]){
                         return Err(MsiStageError::Capability);}
@@ -273,9 +273,14 @@ impl MsiCapability {
         let o=self.offset;
         // MSI Enable stays clear. Preserve the upper half of the data
         // DWORD and never use a full command/status write.
+        if !masked_and_owned() || Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
         if !c.write32(o+4,addr as u32){return Err(MsiStageError::Io);}
-        if self.wide && !c.write32(o+8,0){return Err(MsiStageError::Io);}
+        if self.wide {
+            if !masked_and_owned() || Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
+            if !c.write32(o+8,0){return Err(MsiStageError::Io);}
+        }
         let d=o+if self.wide{12}else{8};
+        if !masked_and_owned() || Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
         if !c.write16(d,data){return Err(MsiStageError::Io);}
         if c.read(o+4)!=Some(addr as u32) || (self.wide && c.read(o+8)!=Some(0)) ||
             c.read(d).map(|v|v as u16)!=Some(data) ||
@@ -315,6 +320,16 @@ mod msi_stage_tests{
         let mut f=Fake::new(false);assert_eq!(MsiCapability::discover(&mut f,ID+1),Err(MsiStageError::Identity));
         f.r[1]|=4;assert_eq!(MsiCapability::discover(&mut f,ID),Err(MsiStageError::State));
         f.r[1]&=!4;f.r[0x40/4]|=1<<16;assert_eq!(MsiCapability::discover(&mut f,ID),Err(MsiStageError::State));
+    }
+    #[test]fn lost_ownership_stops_remaining_writes(){
+        let mut f=Fake::new(true);let p=MsiCapability::discover(&mut f,ID).unwrap();
+        let mut checks=0;
+        assert_eq!(p.stage(&mut f,ID,msg(),||{checks+=1;checks<=2}),Err(MsiStageError::State));
+        assert_eq!(f.writes.len(),1);assert_eq!(f.r[0x40/4]&1<<16,0);
+    }
+    #[test]fn reserved_multiple_message_capabilities_denied(){
+        for n in [6u32,7]{let mut f=Fake::new(false);f.r[0x40/4]|=n<<17;
+            assert_eq!(MsiCapability::discover(&mut f,ID),Err(MsiStageError::State));}
     }
     #[test]fn ownership_and_corrupt_readback_fail_closed(){
         let mut f=Fake::new(false);let p=MsiCapability::discover(&mut f,ID).unwrap();
