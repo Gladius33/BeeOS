@@ -834,6 +834,54 @@ impl vtd_root::QiMemory for GuestQiMemory{
     fn write_status(&mut self,v:u32)->bool{unsafe{core::ptr::write_volatile(self.status as *mut u32,v);}true}
     fn synchronize(&mut self)->bool{unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}true}
 }
+// Terminal Q35 fixture: only slot 1, exact source 00:04.0; no endpoint
+// is armed or triggered. The QI producer remains the sole ring owner.
+struct GuestIrTable<'a>{
+    table:u64,context:u64,root:u64,queue:u64,regs:&'a mut VtdMmio,
+    producer:&'a mut vtd_root::QiProducer,memory:&'a mut GuestQiMemory,
+    topology:&'a pci_topology::Topology,nonce:u32,
+}
+impl vtd_mapping::IrTableAccess for GuestIrTable<'_>{
+    fn masked_and_owned(&mut self,slot:u16)->bool{
+        use vtd_root::Registers;
+        slot==1 && self.regs.read32(0x1c)==((3<<30)|(1<<26)|(1<<25)|(1<<24)) &&
+            self.regs.read64(0x20)==self.root && self.regs.read64(0x90)==self.queue &&
+            self.regs.read64(0xb8)==self.table|7 && self.regs.read32(0x34)==0 &&
+            (0..512).all(|i|dual_read(self.context,i)==0 && (i==2||i==3||dual_read(self.table,i)==0)) &&
+            fixture_pci_scope(||{
+                if self.topology.verify_disabled(fixture_pci_read).is_err(){return false;}
+                for device in [4,5]{
+                    let mut cfg=GuestIrPci{device};
+                    if pci::MsiCapability::discover(&mut cfg,0x11e81234).is_err(){return false;}
+                }
+                true
+            })
+    }
+    fn read_entry(&mut self,slot:u16)->Option<(u64,u64)>{
+        if slot!=1{return None;}Some((dual_read(self.table,2),dual_read(self.table,3)))
+    }
+    fn write_word(&mut self,slot:u16,high:bool,value:u64)->bool{
+        if slot!=1{return false;}dual_write(self.table,2+usize::from(high),value);true
+    }
+    fn synchronize(&mut self)->bool{
+        use vtd_root::QiMemory;self.memory.synchronize()
+    }
+    fn invalidate_iec(&mut self)->bool{
+        let Some(next)=self.nonce.checked_add(1)else{return false;};
+        if self.producer.submit(self.regs,self.memory,(3<<30)|(1<<26)|(1<<25)|(1<<24),1_000_000)!=Ok(next){return false;}
+        self.nonce=next;true
+    }
+}
+// Read-only PCI config adapter used to establish disabled MSI on both
+// endpoints before touching IRTEs. No configuration writes in this lot.
+struct GuestIrPci{device:u8}
+impl pci::MsiConfig for GuestIrPci{
+    fn read(&mut self,offset:u8)->Option<u32>{
+        pci_topology::address(pci_topology::Bdf{bus:0,device:self.device,function:0},offset).map(fixture_pci_read)
+    }
+    fn write32(&mut self,_:u8,_:u32)->bool{false}
+    fn write16(&mut self,_:u8,_:u16)->bool{false}
+}
 fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
     let pages=dual_translation_pages();
@@ -894,11 +942,20 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
             });return false;
         }
         use vtd_root::Registers;
-        activation.active() && absent() && r.read32(0x1c)==((3<<30)|(1<<26)|(1<<25)|(1<<24)) &&
-            r.read64(0xb8)==table|7 &&
-            producer.submit(&mut r,&mut m,(3<<30)|(1<<26)|(1<<25)|(1<<24),1_000_000)==Ok(131)
+        if !activation.active() || !absent() || r.read32(0x1c)!=((3<<30)|(1<<26)|(1<<25)|(1<<24)) ||
+            r.read64(0xb8)!=table|7 ||
+            producer.submit(&mut r,&mut m,(3<<30)|(1<<26)|(1<<25)|(1<<24),1_000_000)!=Ok(131){return false;}
+        line(b"BEE:IR:DENY_ALL_PASS");
+        let mut backend=GuestIrTable{table,context:pages[1],root:pages[0],queue,regs:&mut r,
+            producer:&mut producer,memory:&mut m,topology,nonce:131};
+        let Ok(route)=vtd_mapping::Irte::new(0x20,0x50,0,0x20,0x50,&[0])else{return false;};
+        let Some(mut slot)=vtd_mapping::IrPublication::new(1,256)else{return false;};
+        if slot.publish(route,&mut backend).is_err(){line(b"BEE:IR:PUBLICATION_REJECT");return false;}
+        line(b"BEE:IR:PUBLICATION_PASS");
+        if slot.revoke(&mut backend).is_err(){line(b"BEE:IR:REVOCATION_REJECT");return false;}
+        backend.nonce==133 && (0..512).all(|i|dual_read(table,i)==0)
     })==Some(true);
     ok && (0..512).all(|i|dual_read(pages[1],i)==0 && dual_read(table,i)==0) &&
-        (1..512).all(|i|dual_read(status,i)==0) && dual_read(status,0)==131 &&
+        (1..512).all(|i|dual_read(status,i)==0) && dual_read(status,0)==133 &&
         fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) && protections_ok()
 }
