@@ -55,11 +55,24 @@ def main():
     log = clean(bytes(raw))
     seen = [log.find(m) for m in MARKERS]
     passed = all(i>=0 for i in seen) and seen==sorted(seen) and "BEE:G05B:UEFI:FAIL" not in log and digest(IMAGE)==before
+    # QEMU provides TSC. Require each sample exactly once and in rotated order.
+    ticks = re.findall(r"BEE:G05B:TSC:SAMPLE:([0-9]+):([a-z-]+):([0-9]+)", log)
+    expected_ticks = [(str(i), VARIANTS[(j+i)%len(VARIANTS)])
+                      for i in range(9) for j in range(len(VARIANTS))]
+    tsc_pass = ([(i,v) for i,v,_ in ticks] == expected_ticks
+                and all(int(t)>0 for _,_,t in ticks)
+                and log.count("BEE:G05B:TSC:BEGIN:128:9")==1
+                and log.count("BEE:G05B:TSC:PASS")==1
+                and log.find("BEE:G05B:TSC:BEGIN:128:9") < log.find("BEE:G05B:TSC:SAMPLE:")
+                and log.find("BEE:G05B:TSC:PASS") < log.find(MARKERS[-1]))
+    passed = passed and tsc_pass
+    (OUT/"tsc-samples.csv").write_text("sample,variant,tsc_ticks\n" +
+        "".join(f"{i},{v},{t}\n" for i,v,t in ticks), encoding="utf-8")
     (OUT/"qemu-audit.json").write_text(json.dumps({
         "environment":"qemu-ovmf-tcg", "image_sha256":before,
         "source_revision":(OUT/"SOURCE_REVISION").read_text().strip(),
         "expected_markers":MARKERS, "observed_offsets":seen,
-        "passed":passed, "limitations":"UEFI application equivalence only; no Bee kernel, physical boot, timing, or hardware isolation proof."
+        "passed":passed, "tsc_sample_count":len(ticks), "tsc_pass":tsc_pass, "limitations":"UEFI application equivalence only; no Bee kernel, physical boot, physical timing, or hardware isolation proof; TCG TSC samples are not physical CPU cycles."
     },indent=2)+"\n")
     if not passed: raise SystemExit("G05B:UEFI:QEMU:FAIL")
     print("G05B:UEFI:QEMU:PASS")
