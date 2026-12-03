@@ -818,6 +818,8 @@ fn fixture_qi_activation(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
 // Terminal Q35 hardware witness. Queue and completion page are distinct
 // from every fixture frame, remain pinned and are never exposed to DMA.
 static mut QI_LAB_STATUS:vtd_root::Table=vtd_root::Table::zero();
+// Terminal deny-all interrupt remapping witness; QEMU fixture only.
+static mut IR_LAB_TABLE:vtd_root::Table=vtd_root::Table::zero();
 struct GuestQiMemory{queue:u64,status:u64}
 impl vtd_root::QiMemory for GuestQiMemory{
     fn read_word(&mut self,o:u16)->Option<u64>{
@@ -842,6 +844,10 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
     if status&4095!=0 || status<data || status.checked_add(4096).is_none_or(|x|x>end) ||
         !map.usable(status) || pages.contains(&status) || dual_pages().contains(&status) ||
         status==queue || !(0..512).all(|i|dual_read(status,i)==0 && dual_read(pages[1],i)==0 && dual_read(queue,i)==0){return false;}
+    let table=core::ptr::addr_of_mut!(IR_LAB_TABLE) as u64;
+    if table&4095!=0 || table<data || table.checked_add(4096).is_none_or(|x|x>end) ||
+        !map.usable(table) || pages.contains(&table) || dual_pages().contains(&table) ||
+        table==queue || table==status || !(0..512).all(|i|dual_read(table,i)==0){return false;}
     let Some(mut producer)=vtd_root::QiProducer::new(pages[0],queue,status)else{return false;};
     let mut m=GuestQiMemory{queue,status};
     let ok=fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
@@ -866,9 +872,33 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
                 });return false;}
             }
         }
-        true
+        line(b"BEE:QI:COMPLETION_PASS");
+        let absent=|| (0..512).all(|i|dual_read(table,i)==0 && dual_read(pages[1],i)==0) &&
+            fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok());
+        let mut activation=vtd_mapping::IrActivation::new();
+        // Keep the original producer and its monotonic nonce across activation.
+        // No endpoint is enabled and no IRTE is present.
+        let result=activation.enable(&mut r,pages[0],queue,table,1_000_000,absent,|regs|{
+            let expected=regs.read32(0x1c);
+            producer.submit(regs,&mut m,expected,1_000_000)==Ok(130)
+        });
+        if let Err(e)=result{
+            line(match e{
+                vtd_mapping::IrEnableError::Address=>b"BEE:IR:ADDRESS",
+                vtd_mapping::IrEnableError::Profile=>b"BEE:IR:PROFILE",
+                vtd_mapping::IrEnableError::State=>b"BEE:IR:STATE",
+                vtd_mapping::IrEnableError::Memory=>b"BEE:IR:MEMORY",
+                vtd_mapping::IrEnableError::Readback=>b"BEE:IR:READBACK",
+                vtd_mapping::IrEnableError::Invalidate=>b"BEE:IR:INVALIDATE",
+                vtd_mapping::IrEnableError::Timeout=>b"BEE:IR:TIMEOUT",
+            });return false;
+        }
+        use vtd_root::Registers;
+        activation.active() && absent() && r.read32(0x1c)==((3<<30)|(1<<26)|(1<<25)|(1<<24)) &&
+            r.read64(0xb8)==table|7 &&
+            producer.submit(&mut r,&mut m,(3<<30)|(1<<26)|(1<<25)|(1<<24),1_000_000)==Ok(131)
     })==Some(true);
-    ok && (0..512).all(|i|dual_read(pages[1],i)==0) &&
-        (1..512).all(|i|dual_read(status,i)==0) && dual_read(status,0)==129 &&
+    ok && (0..512).all(|i|dual_read(pages[1],i)==0 && dual_read(table,i)==0) &&
+        (1..512).all(|i|dual_read(status,i)==0) && dual_read(status,0)==131 &&
         fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) && protections_ok()
 }
