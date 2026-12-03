@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VARIANTS = ("procedural", "object", "functional", "data-oriented", "subject-oriented")
+VARIANTS = ("procedural", "object", "functional", "data-oriented", "subject-oriented", "actor-message", "event-driven")
 SOURCES = ("kernel/src/paradigm_lab.rs", "tools/paradigm-bench.rs", "tools/paradigm-report.py")
 
 def cmd(*args):
