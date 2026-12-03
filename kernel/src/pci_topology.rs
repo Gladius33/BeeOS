@@ -135,7 +135,11 @@ pub(crate) fn disable_bus_master(
     let before=read(cmd_addr) as u16;
     if before==u16::MAX{return Err(Error::Invalid);}
     let target=before & !4;
-    if before!=target{write_command(cmd_addr,target);}
+    if before!=target{
+        if read(id_addr)!=id{return Err(Error::Missing);}
+        if read(cmd_addr) as u16!=before{return Err(Error::Invalid);}
+        write_command(cmd_addr,target);
+    }
     if read(id_addr)!=id || read(cmd_addr) as u16!=target{return Err(Error::Invalid);}
     Ok(before!=target)
 }
@@ -288,6 +292,18 @@ mod tests{
         assert_eq!(command.get(),0x103);
         assert_eq!(disable_bus_master(node,read,write),Ok(false));
         assert_eq!(writes.get(),1);
+    }
+    #[test]fn bme_clear_refuses_identity_or_command_drift_before_write(){
+        let node=edu_node();
+        for identity_drift in [true,false]{
+            let mut ids=0;let mut commands=0;
+            let result=disable_bus_master(node,|a|match a&255{
+                0=>{ids+=1;if identity_drift && ids>1{0xffffffff}else{0x11e81234}},
+                4=>{commands+=1;if !identity_drift && commands>1{0x105}else{0x107}},
+                _=>panic!(),
+            },|_,_|panic!("must not write changed device"));
+            assert_eq!(result,Err(if identity_drift{Error::Missing}else{Error::Invalid}));
+        }
     }
     #[test]fn bus_master_stuck_or_missing_rejected(){
         let node=Topology::scan(fixture).unwrap().nodes[0].unwrap();
