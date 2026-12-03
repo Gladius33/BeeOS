@@ -275,9 +275,11 @@ impl MsiCapability {
         // DWORD and never use a full command/status write.
         if !masked_and_owned() || Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
         if !c.write32(o+4,addr as u32){return Err(MsiStageError::Io);}
+        if c.read(o+4)!=Some(addr as u32){return Err(MsiStageError::Readback);}
         if self.wide {
             if !masked_and_owned() || Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
             if !c.write32(o+8,0){return Err(MsiStageError::Io);}
+            if c.read(o+8)!=Some(0){return Err(MsiStageError::Readback);}
         }
         let d=o+if self.wide{12}else{8};
         if !masked_and_owned() || Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
@@ -330,6 +332,14 @@ mod msi_stage_tests{
     #[test]fn reserved_multiple_message_capabilities_denied(){
         for n in [6u32,7]{let mut f=Fake::new(false);f.r[0x40/4]|=n<<17;
             assert_eq!(MsiCapability::discover(&mut f,ID),Err(MsiStageError::State));}
+    }
+    #[test]fn corrupt_address_readback_prevents_remaining_writes(){
+        for wide in [false,true]{
+            let mut f=Fake::new(wide);let p=MsiCapability::discover(&mut f,ID).unwrap();
+            f.bad=true;
+            assert_eq!(p.stage(&mut f,ID,msg(),||true),Err(MsiStageError::Readback));
+            assert_eq!(f.writes.len(),1);assert_eq!(f.r[0x40/4]&1<<16,0);
+        }
     }
     #[test]fn ownership_and_corrupt_readback_fail_closed(){
         let mut f=Fake::new(false);let p=MsiCapability::discover(&mut f,ID).unwrap();
