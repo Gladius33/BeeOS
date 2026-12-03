@@ -19,7 +19,7 @@ pub enum Outcome { Applied, Denied, Missing }
 pub struct Evidence { pub operation:usize, pub subject:usize, pub outcome:Outcome, pub generation:u32 }
 pub const EMPTY_EVIDENCE: Evidence = Evidence { operation:0, subject:0, outcome:Outcome::Denied, generation:0 };
 pub const EPOCH:u32=7;
-pub const VARIANTS:[&str;5]=["procedural","object","functional","data-oriented","subject-oriented"];
+pub const VARIANTS:[&str;7]=["procedural","object","functional","data-oriented","subject-oriented","actor-message","event-driven"];
 
 // Identical semantics and policy cost in all variants. This isolates organization,
 // not a comparison of competing authorization algorithms.
@@ -114,10 +114,46 @@ fn subject(req:&[Request],out:&mut [Evidence])->[State;N]{
         };
     }world
 }
+// Synchronous single-owner actor mailboxes. Each request is a message;
+// no thread scheduling, allocation or transport overhead is claimed.
+#[derive(Clone,Copy)]
+struct Actor { state:State, mailbox:Option<(usize,Request)> }
+impl Actor {
+    fn send(&mut self,operation:usize,request:Request)->Evidence{
+        debug_assert!(self.mailbox.is_none());
+        self.mailbox=Some((operation,request));
+        let (i,r)=self.mailbox.take().unwrap();
+        let (next,o)=transition(self.state,r);self.state=next;
+        evidence(i,r,Some(next),o)
+    }
+}
+fn actors(req:&[Request],out:&mut [Evidence])->[State;N]{
+    let mut world=[Actor{state:INITIAL,mailbox:None};N];
+    for (i,&r) in req.iter().enumerate(){
+        out[i]=match world.get_mut(r.subject){Some(a)=>a.send(i,r),
+            None=>evidence(i,r,None,Outcome::Missing)};
+    }world.map(|a|a.state)
+}
+enum Event { Requested(usize,Request), Observed(Evidence) }
+fn dispatch(world:&mut [State;N],event:Event)->Event{
+    match event{
+        Event::Requested(i,r)=>Event::Observed(match world.get_mut(r.subject){
+            Some(s)=>{let (next,o)=transition(*s,r);*s=next;evidence(i,r,Some(next),o)}
+            None=>evidence(i,r,None,Outcome::Missing)}),
+        observed=>observed,
+    }
+}
+fn events(req:&[Request],out:&mut [Evidence])->[State;N]{
+    let mut world=[INITIAL;N];
+    for (i,&r) in req.iter().enumerate(){
+        let Event::Observed(e)=dispatch(&mut world,Event::Requested(i,r)) else{unreachable!()};
+        out[i]=e;
+    }world
+}
 pub fn run(variant:usize,req:&[Request],out:&mut [Evidence])->Option<[State;N]>{
     if req.len()!=out.len(){return None;}
     Some(match variant{0=>procedural(req,out),1=>object(req,out),2=>functional(req,out),
-        3=>data(req,out),4=>subject(req,out),_=>return None})
+        3=>data(req,out),4=>subject(req,out),5=>actors(req,out),6=>events(req,out),_=>return None})
 }
 // Fixed workload with positive controls, stale generation, wrong epoch,
 // unauthorized use, missing subjects and quarantine. No device I/O.
@@ -146,6 +182,19 @@ mod tests{
         assert_eq!(baseline[4].outcome,Outcome::Applied);assert_eq!(baseline[5].outcome,Outcome::Denied);
         assert_eq!(baseline[7].outcome,Outcome::Missing);
     }
+    #[test]fn explicit_quarantine_and_cross_subject_trace(){
+        let mut req=[workload(0);5];
+        req[1].action=Action::Quarantine;
+        req[2].action=Action::Use;
+        req[3].subject=1;
+        req[4].subject=1;req[4].action=Action::Use;
+        let mut baseline=[EMPTY_EVIDENCE;5];let state=run(0,&req,&mut baseline).unwrap();
+        assert_eq!(state[0].phase,Phase::Quarantined);
+        assert_eq!(baseline[2].outcome,Outcome::Denied);
+        assert_eq!(baseline[4].outcome,Outcome::Applied);
+        for v in 1..VARIANTS.len(){let mut trace=[EMPTY_EVIDENCE;5];
+            assert_eq!(run(v,&req,&mut trace),Some(state));assert_eq!(trace,baseline);}
+    }
     #[test]fn quarantine_and_generation_exhaustion(){
         let r=Request{subject:0,principal:1,generation:u32::MAX,epoch:EPOCH,rights:1,action:Action::Revoke};
         let s=State{generation:u32::MAX,owner:1,rights:1,phase:Phase::Active};
@@ -153,7 +202,7 @@ mod tests{
         assert_eq!(transition(next,r),(next,Outcome::Denied));
     }
     #[test]fn invalid_variant_and_output_size_do_not_execute(){
-        let mut e=[EMPTY_EVIDENCE;1];assert_eq!(run(5,&[workload(0)],&mut e),None);
+        let mut e=[EMPTY_EVIDENCE;1];assert_eq!(run(VARIANTS.len(),&[workload(0)],&mut e),None);
         assert_eq!(run(0,&[],&mut e),None);assert_eq!(e,[EMPTY_EVIDENCE]);
     }
     #[test]fn wrong_subject_binding_is_denied(){
