@@ -124,6 +124,31 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     if r.read64(CMD)!=RUN|dir{return Err(Error::Readback);}
     Ok(Pending{src,dst,dir})
 }
+// EDU software interrupt registers; QEMU-only, fixed bit, never DMA.
+// Caller must own the endpoint and prove a staged, admitted interrupt route.
+#[allow(dead_code)]
+pub(crate) trait IrqRegisters{
+    fn read_irq(&mut self,offset:usize)->u32;
+    fn write_irq(&mut self,offset:usize,value:u32);
+}
+#[allow(dead_code)]
+pub(crate) struct IrqProbe{attempted:bool}
+#[allow(dead_code)]
+impl IrqProbe{
+    pub(crate) const fn new()->Self{Self{attempted:false}}
+    pub(crate) fn pulse(&mut self,r:&mut impl IrqRegisters,mut authorized:impl FnMut()->bool)->Result<(),Error>{
+        if self.attempted{return Err(Error::Busy);}self.attempted=true;
+        if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
+        if !authorized()||r.read_irq(0x24)!=0{return Err(Error::Busy);}
+        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
+        r.write_irq(0x60,1);
+        if r.read_irq(0x24)!=1{return Err(Error::Readback);}
+        // This is a device status witness, not CPU interrupt delivery.
+        r.write_irq(0x64,1);
+        if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -145,6 +170,24 @@ mod tests{
             self.values[(o-SRC)/8]=v;
             if o==CMD{self.reads=0;}
         }
+    }
+    struct IrqFake{status:u32,writes:Vec<(usize,u32)>,stuck:bool}
+    impl IrqRegisters for IrqFake{
+        fn read_irq(&mut self,o:usize)->u32{match o{0=>0x010000ed,0x24=>self.status,_=>panic!()}}
+        fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));match o{0x60=>self.status|=v,0x64=>if !self.stuck{self.status&=!v},_=>panic!()}}
+    }
+    #[test]fn irq_probe_is_single_use_and_requires_clear_status(){
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Ok(()));assert_eq!(r.writes,[(0x60,1),(0x64,1)]);
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+        let mut p=IrqProbe::new();r.writes.clear();r.status=2;
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));assert!(r.writes.is_empty());
+    }
+    #[test]fn irq_probe_denies_lost_authority_and_failed_ack(){
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:true};let mut p=IrqProbe::new();let mut n=0;
+        assert!(p.pulse(&mut r,||{n+=1;n==1}).is_err());assert!(r.writes.is_empty());
+        let mut p=IrqProbe::new();assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
     #[test]fn fixed_canaries_and_transfer_order(){
