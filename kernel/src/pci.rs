@@ -232,11 +232,13 @@ impl MsiCapability {
         let header=c.read(12).ok_or(MsiStageError::Io)?;
         if cmd as u16==u16::MAX || cmd&4!=0 || cmd&(1<<20)==0 ||
             header==u32::MAX || (header>>16)&0x7f!=0{return Err(MsiStageError::State);}
-        let mut p=(c.read(0x34).ok_or(MsiStageError::Io)?&0xff) as u8;
+        let cap_root=c.read(0x34).ok_or(MsiStageError::Io)?;
+        let mut p=(cap_root&0xff) as u8;
         let mut seen=[false;64];let mut used=[false;64];let mut found=None;
         for _ in 0..48{
             if p==0{
                 if c.read(0)!=Some(identity) || c.read(4)!=Some(cmd){return Err(MsiStageError::Identity);}
+                if c.read(12)!=Some(header) || c.read(0x34)!=Some(cap_root){return Err(MsiStageError::Capability);}
                 return found.ok_or(MsiStageError::Capability);
             }
             if !(0x40..=0xfc).contains(&p)||p&3!=0{return Err(MsiStageError::Capability);}
@@ -295,12 +297,12 @@ impl MsiCapability {
 mod msi_stage_tests{
     use super::*;
     const ID:u32=0x11e81234;
-    struct Fake{r:[u32;64],writes:Vec<(u8,u8,u32)>,bad:bool}
+    struct Fake{r:[u32;64],writes:Vec<(u8,u8,u32)>,bad:bool,root_drift:bool,root_reads:u32}
     impl Fake{fn new(wide:bool)->Self{let mut r=[0;64];r[0]=ID;r[1]=1<<20;r[0x34/4]=0x40;
         r[0x40/4]=5|if wide{1<<23}else{0};r[0x4c/4]=0xfacebeef;
-        r[0x48/4]=0xfacebeef;Self{r,writes:Vec::new(),bad:false}}}
+        r[0x48/4]=0xfacebeef;Self{r,writes:Vec::new(),bad:false,root_drift:false,root_reads:0}}}
     impl MsiConfig for Fake{
-        fn read(&mut self,o:u8)->Option<u32>{Some(self.r[usize::from(o/4)])}
+        fn read(&mut self,o:u8)->Option<u32>{if o==0x34{self.root_reads+=1;if self.root_drift&&self.root_reads>1{return Some(0x60);}}Some(self.r[usize::from(o/4)])}
         fn write32(&mut self,o:u8,v:u32)->bool{self.writes.push((o,32,v));self.r[usize::from(o/4)]=if self.bad{v^1}else{v};true}
         fn write16(&mut self,o:u8,v:u16)->bool{self.writes.push((o,16,u32::from(v)));
             let i=usize::from(o/4);self.r[i]=(self.r[i]&0xffff0000)|u32::from(v);true}
@@ -311,6 +313,11 @@ mod msi_stage_tests{
             assert_eq!(p.stage(&mut f,ID,msg(),||true),Ok(()));assert_eq!(f.r[0x40/4]&1<<16,0);
             let d=if wide{0x4c}else{0x48};assert_eq!(f.r[d/4],0xface0000);
             assert_eq!(f.writes.last(),Some(&(d as u8,16,0)));assert_eq!(f.writes.len(),if wide{3}else{2});}
+    }
+    #[test]fn capability_root_drift_denied_without_writes(){
+        let mut f=Fake::new(false);f.root_drift=true;
+        assert_eq!(MsiCapability::discover(&mut f,ID),Err(MsiStageError::Capability));
+        assert!(f.writes.is_empty());
     }
     #[test]fn malformed_chains_overlap_and_msix_denied(){
         for next in [0x40,0x44,0x41,0x20]{let mut f=Fake::new(false);f.r[0x40/4]|=next<<8;

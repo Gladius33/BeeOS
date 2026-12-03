@@ -52,3 +52,7 @@ G05A.6d.4 #70 CI 46753906624 passed (148 host tests, existing QEMU suite); guard
 ## G05A.6d.13–25 integration evidence
 
 G05A.6d.13 and .15–.25: PR #82 CI 46837704483 passed (193 host tests, Q35 QI ENABLE_PASS and COMPLETION_PASS); PRs #83–#93 independently passed host-tests and boot-qemu. New model hardening #89–#93: CI 47117247876 / 47117255603 / 47117264822 / 47117272678 / 47117282601, respectively 195 / 191 / 191 / 196 / 178 host tests. Combined code candidate 175f40a (#94), CI 47117545190, 208 host tests passed; combined boot-qemu not yet confirmed at evidence capture. No live IRTA activation, MSI delivery, general concurrent hardware ownership or physical C01 qualification claimed. P0 remains open.
+
+## G05A.6d.26–30 evidence
+
+G05A.6d.10–25 merged 8689bb2 (#94), CI 47117783599: 208 host tests and 17 QEMU cases. G05A.6d.26 (#100, 91729ea), CI 47161703071: 208 host tests and 17 QEMU cases, live BEE:IR:DENY_ALL_PASS after QI completion in fixed dual Q35 fixture; absent IRTEs, no MSI delivery or physical qualification. G05A.6d.27–30 (#96–99) each passed 209 host tests and boot-qemu, CIs 47161534431, 47161541818, 47161549917, 47161558699 respectively. Combined integration pending. P0 remains open.

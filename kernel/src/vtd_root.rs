@@ -706,6 +706,10 @@ impl QiProducer {
                             m.read_word(p.second+8)!=Some(p.wait[1]){
                             return Err(QiSubmitError::Memory);
                         }
+                        if !self.healthy(r,expected) || r.read64(IQT)!=u64::from(p.next_tail) ||
+                            r.read64(IQH)!=u64::from(p.next_tail) || m.read_status()!=Some(nonce){
+                            return Err(QiSubmitError::State);
+                        }
                         self.tail=p.next_tail;self.nonce=nonce;return Ok(nonce);
                     }
                 },
@@ -729,9 +733,9 @@ mod qi_producer_tests{
         fn write64(&mut self,o:usize,v:u64){assert_eq!(o,IQT);self.tail=v;self.writes+=1;
             if self.ack{self.head=v;self.status.set(self.writes);}}
     }
-    struct Mem{words:[u64;512],status:Rc<Cell<u32>>,bad:bool,corrupt_after_ack:bool}
+    struct Mem{words:[u64;512],status:Rc<Cell<u32>>,bad:bool,corrupt_after_ack:bool,lose_ack_on_read:bool}
     impl QiMemory for Mem{
-        fn read_word(&mut self,o:u16)->Option<u64>{Some(self.words[usize::from(o/8)] ^ if self.corrupt_after_ack && self.status.get()!=0 {1}else{0})}
+        fn read_word(&mut self,o:u16)->Option<u64>{if self.lose_ack_on_read && self.status.get()!=0 {self.status.set(0);}Some(self.words[usize::from(o/8)] ^ if self.corrupt_after_ack && self.status.get()!=0 {1}else{0})}
         fn write_word(&mut self,o:u16,v:u64)->bool{self.words[usize::from(o/8)]=if self.bad{v^1}else{v};true}
         fn read_status(&mut self)->Option<u32>{Some(self.status.get())}
         fn write_status(&mut self,v:u32)->bool{self.status.set(v);true}
@@ -741,7 +745,7 @@ mod qi_producer_tests{
         let s=Rc::new(Cell::new(0));
         (QiProducer::new(0x110000,0x120000,0x130000).unwrap(),
          Fake{tail:0,head:0,ack:true,status:s.clone(),writes:0,regress:false,polls:0},
-         Mem{words:[0;512],status:s,bad:false,corrupt_after_ack:false})
+         Mem{words:[0;512],status:s,bad:false,corrupt_after_ack:false,lose_ack_on_read:false})
     }
     #[test]fn completed_ring_wrap_and_fresh_nonces(){
         let (mut p,mut r,mut m)=fixture();
@@ -752,6 +756,12 @@ mod qi_producer_tests{
         let (mut p,mut r,mut m)=fixture();r.ack=false;r.regress=true;
         assert_eq!(p.submit(&mut r,&mut m,STATE,3),Err(QiSubmitError::Foreign));
         assert_eq!(p.submit(&mut r,&mut m,STATE,3),Err(QiSubmitError::State));
+        assert_eq!(r.writes,1);
+    }
+    #[test]fn completion_lost_during_descriptor_read_retires_ring(){
+        let (mut p,mut r,mut m)=fixture();m.lose_ack_on_read=true;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));
         assert_eq!(r.writes,1);
     }
     #[test]fn changed_descriptor_after_ack_retires_ring(){
