@@ -75,6 +75,7 @@ impl Topology {
            self.parents!=current.parents || self.limits!=current.limits{
             return Err(Error::Ambiguous);
         }
+        let mut verified_mask=0u8;
         for (old,new) in self.nodes[..self.count].iter().zip(&current.nodes[..current.count]){
             let mut expected=old.ok_or(Error::Invalid)?;
             expected.info.command &= !4;
@@ -88,9 +89,11 @@ impl Topology {
                     return Err(Error::Invalid);
                 }
                 expected.info.command|=4;
+                verified_mask|=1<<d.unwrap();
             }
             if *new!=Some(expected){return Err(Error::Invalid);}
         }
+        if verified_mask!=mask{return Err(Error::Missing);}
         Ok(())
     }
     pub(crate) fn find(&self,bdf:Bdf)->Option<usize>{
@@ -132,7 +135,11 @@ pub(crate) fn disable_bus_master(
     let before=read(cmd_addr) as u16;
     if before==u16::MAX{return Err(Error::Invalid);}
     let target=before & !4;
-    if before!=target{write_command(cmd_addr,target);}
+    if before!=target{
+        if read(id_addr)!=id{return Err(Error::Missing);}
+        if read(cmd_addr) as u16!=before{return Err(Error::Invalid);}
+        write_command(cmd_addr,target);
+    }
     if read(id_addr)!=id || read(cmd_addr) as u16!=target{return Err(Error::Invalid);}
     Ok(before!=target)
 }
@@ -246,6 +253,11 @@ mod tests{
         match a&255{0=>0x12348086,4=>4,8=>if bridge.is_some(){0x06040000}else{0x02000000},
             12=>if bridge.is_some(){0x00010000}else{0},0x18=>bridge.unwrap(),_=>panic!()}
     }
+    #[test]fn missing_requested_edu_is_not_a_valid_enabled_snapshot(){
+        let t=Topology::scan(|_|u32::MAX).unwrap();
+        assert_eq!(t.verify_edu_mask(0,|_|u32::MAX),Ok(()));
+        for mask in 1..=3{assert_eq!(t.verify_edu_mask(mask,|_|u32::MAX),Err(Error::Missing));}
+    }
     #[test]fn nested_bridge_resolution(){
         let t=Topology::scan(fixture).unwrap();assert_eq!((t.buses,t.count),(3,4));
         let i=t.resolve(0,&[(1,0),(2,0),(4,0)]).unwrap();
@@ -280,6 +292,18 @@ mod tests{
         assert_eq!(command.get(),0x103);
         assert_eq!(disable_bus_master(node,read,write),Ok(false));
         assert_eq!(writes.get(),1);
+    }
+    #[test]fn bme_clear_refuses_identity_or_command_drift_before_write(){
+        let node=edu_node();
+        for identity_drift in [true,false]{
+            let mut ids=0;let mut commands=0;
+            let result=disable_bus_master(node,|a|match a&255{
+                0=>{ids+=1;if identity_drift && ids>1{0xffffffff}else{0x11e81234}},
+                4=>{commands+=1;if !identity_drift && commands>1{0x105}else{0x107}},
+                _=>panic!(),
+            },|_,_|panic!("must not write changed device"));
+            assert_eq!(result,Err(if identity_drift{Error::Missing}else{Error::Invalid}));
+        }
     }
     #[test]fn bus_master_stuck_or_missing_rejected(){
         let node=Topology::scan(fixture).unwrap().nodes[0].unwrap();

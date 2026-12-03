@@ -777,3 +777,98 @@ fn dual_revoked_probe(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
     }
     true
 }
+
+// G05A.6d.10: terminal dual-laboratory QI acknowledgement only.
+// All DMA contexts have already been unpublished and invalidated; no
+// subsequent register invalidation, device enabling or ordinary boot.
+// This static queue remains pinned even on failure. No IR is enabled.
+static mut QI_LAB_QUEUE:vtd_root::Table=vtd_root::Table::zero();
+fn fixture_qi_activation(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,true) ||
+        !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
+    let pages=dual_translation_pages();
+    let queue=core::ptr::addr_of_mut!(QI_LAB_QUEUE) as u64;
+    let data=core::ptr::addr_of!(__data_start) as u64;
+    let end=core::ptr::addr_of!(__bss_end) as u64;
+    if queue&4095!=0 || queue<data || queue.checked_add(4096).is_none_or(|x|x>end) ||
+        !map.usable(queue) || pages.contains(&queue) || dual_pages().contains(&queue){return false;}
+    let absent=|| (0..512).all(|i|dual_read(pages[1],i)==0 && dual_read(queue,i)==0);
+    if !absent(){return false;}
+    let success=fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+        use vtd_root::Registers;
+        let mut r=VtdMmio(va);
+        if r.read32(0x1c)!=3<<30 || r.read64(0x20)!=pages[0]{return false;}
+        let mut a=vtd_root::QiActivation::new();
+        match a.enable_q35(&mut r,pages[0],queue,1_000_000,absent){
+            Ok(())=>a.active(),
+            Err(e)=>{line(match e{
+                vtd_root::QiEnableError::Address=>b"BEE:QI:ADDRESS",
+                vtd_root::QiEnableError::Profile=>b"BEE:QI:PROFILE",
+                vtd_root::QiEnableError::State=>b"BEE:QI:STATE",
+                vtd_root::QiEnableError::Memory=>b"BEE:QI:MEMORY",
+                vtd_root::QiEnableError::Readback=>b"BEE:QI:READBACK",
+                vtd_root::QiEnableError::Timeout=>b"BEE:QI:TIMEOUT",
+            });false}
+        }
+    })==Some(true);
+    success && absent() && fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok())
+        && protections_ok()
+}
+
+// Terminal Q35 hardware witness. Queue and completion page are distinct
+// from every fixture frame, remain pinned and are never exposed to DMA.
+static mut QI_LAB_STATUS:vtd_root::Table=vtd_root::Table::zero();
+struct GuestQiMemory{queue:u64,status:u64}
+impl vtd_root::QiMemory for GuestQiMemory{
+    fn read_word(&mut self,o:u16)->Option<u64>{
+        if o>=4096 || o&7!=0{return None;}
+        Some(dual_read(self.queue,usize::from(o/8)))
+    }
+    fn write_word(&mut self,o:u16,v:u64)->bool{
+        if o>=4096 || o&7!=0{return false;}
+        dual_write(self.queue,usize::from(o/8),v);true
+    }
+    fn read_status(&mut self)->Option<u32>{Some(unsafe{core::ptr::read_volatile(self.status as *const u32)})}
+    fn write_status(&mut self,v:u32)->bool{unsafe{core::ptr::write_volatile(self.status as *mut u32,v);}true}
+    fn synchronize(&mut self)->bool{unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));}true}
+}
+fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
+    let pages=dual_translation_pages();
+    let queue=core::ptr::addr_of_mut!(QI_LAB_QUEUE) as u64;
+    let status=core::ptr::addr_of_mut!(QI_LAB_STATUS) as u64;
+    let data=core::ptr::addr_of!(__data_start) as u64;
+    let end=core::ptr::addr_of!(__bss_end) as u64;
+    if status&4095!=0 || status<data || status.checked_add(4096).is_none_or(|x|x>end) ||
+        !map.usable(status) || pages.contains(&status) || dual_pages().contains(&status) ||
+        status==queue || !(0..512).all(|i|dual_read(status,i)==0 && dual_read(pages[1],i)==0 && dual_read(queue,i)==0){return false;}
+    let Some(mut producer)=vtd_root::QiProducer::new(pages[0],queue,status)else{return false;};
+    let mut m=GuestQiMemory{queue,status};
+    let ok=fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
+        let mut r=VtdMmio(va);
+        for n in 1..=129{
+            match producer.submit(&mut r,&mut m,(3<<30)|(1<<26),1_000_000){
+                Ok(v) if v==n=>{},
+                e=>{use vtd_root::Registers;
+                    vtd_hex(b"BEE:QI:FAIL_NONCE=",u64::from(n));
+                    vtd_hex(b"BEE:QI:FAIL_GSTS=",u64::from(r.read32(0x1c)));
+                    vtd_hex(b"BEE:QI:FAIL_FSTS=",u64::from(r.read32(0x34)));
+                    vtd_hex(b"BEE:QI:FAIL_IQA=",r.read64(0x90));
+                    vtd_hex(b"BEE:QI:FAIL_IQH=",r.read64(0x80));
+                    vtd_hex(b"BEE:QI:FAIL_IQT=",r.read64(0x88));
+                    vtd_hex(b"BEE:QI:FAIL_ROOT=",r.read64(0x20));
+                    line(match e{
+                    Err(vtd_root::QiSubmitError::State)=>b"BEE:QI:SUBMIT_STATE",
+                    Err(vtd_root::QiSubmitError::Memory)=>b"BEE:QI:SUBMIT_MEMORY",
+                    Err(vtd_root::QiSubmitError::Timeout)=>b"BEE:QI:SUBMIT_TIMEOUT",
+                    Err(vtd_root::QiSubmitError::Foreign)=>b"BEE:QI:SUBMIT_FOREIGN",
+                    _=>b"BEE:QI:SUBMIT_OTHER",
+                });return false;}
+            }
+        }
+        true
+    })==Some(true);
+    ok && (0..512).all(|i|dual_read(pages[1],i)==0) &&
+        (1..512).all(|i|dual_read(status,i)==0) && dual_read(status,0)==129 &&
+        fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) && protections_ok()
+}

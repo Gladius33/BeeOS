@@ -438,7 +438,7 @@ mod iec_protocol_tests {
 }
 
 // G05A.6d.9 — Intel VT-d 128-bit queued invalidation descriptors,
-// global IEC (type 4), wait (type 5, SW bit 6, FN bit 7).
+// global IEC (type 4), wait (type 5, SW bit 5, FN bit 6).
 // Fixed 4 KiB queue with 256 descriptors, one always unused. The caller
 // independently owns pinned queue/status pages and must check QI state.
 // No live queue register access or descriptor publication in this model.
@@ -462,7 +462,7 @@ impl QiPair {
         let next=|p:u16|(p+16)&4095;
         let second=next(tail);let next_tail=next(second);
         if second==head || next_tail==head{return Err(QiError::Full);}
-        Ok(Self{iec:[4,0],wait:[(u64::from(nonce)<<32)|(1<<7)|(1<<6)|5,status],
+        Ok(Self{iec:[4,0],wait:[(u64::from(nonce)<<32)|(1<<5)|5,status],
             first:tail,second,next_tail})
     }
     pub(crate) fn verify(&self,first:[u64;2],second:[u64;2])->Result<(),QiError>{
@@ -474,7 +474,7 @@ mod qi_pair_tests{
     use super::*;
     #[test]fn exact_descriptor_encoding(){
         let p=QiPair::new(0x110000,0x120004,0x12345678,0,0).unwrap();
-        assert_eq!(p.iec,[4,0]);assert_eq!(p.wait,[0x12345678000000c5,0x120004]);
+        assert_eq!(p.iec,[4,0]);assert_eq!(p.wait,[0x1234567800000025,0x120004]);
         assert_eq!((p.first,p.second,p.next_tail),(0,16,32));
         assert_eq!(p.verify(p.iec,p.wait),Ok(()));
     }
@@ -497,5 +497,284 @@ mod qi_pair_tests{
             if word<2{a[word]^=1u64<<bit;}else{b[word-2]^=1u64<<bit;}
             assert_eq!(p.verify(a,b),Err(QiError::Readback));
         }}
+    }
+}
+
+// G05A.6d.10 — VT-d legacy 128-bit QI activation protocol.
+// Intel VT-d architecture, queued invalidation and IQA/IQH/IQT/GCMD/GSTS.
+// Sole monitor owner, fixed pinned zeroed queue, all endpoints quiescent.
+// Register backend can be MMIO; no guest wiring or hardware proof yet.
+const IQH:usize=0x80;
+const IQT:usize=0x88;
+const IQA:usize=0x90;
+const QIES:u32=1<<26;
+const QI_FSTS:usize=0x34;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum QiEnableError { Address, Profile, State, Memory, Readback, Timeout }
+#[allow(dead_code)]
+pub(crate) struct QiActivation { attempted:bool, active:bool }
+#[allow(dead_code)]
+impl QiActivation {
+    pub(crate) const fn new()->Self{Self{attempted:false,active:false}}
+    pub(crate) fn active(&self)->bool{self.active}
+    pub(crate) fn enable(&mut self,r:&mut impl Registers,root:u64,queue:u64,budget:u32,
+        verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
+        self.enable_inner(r,root,queue,budget,false,verified_zero_and_pinned)
+    }
+    // QEMU's legacy Q35 IQA read returns the active queue address, which
+    // remains zero until QIE latches the programmed base. This exception is
+    // restricted to the isolated, terminal Q35 fixture; no descriptors or
+    // tail advancement are permitted until exact post-QIES readback.
+    // Reference: QEMU hw/i386/intel_iommu.c, vtd_mem_read / vtd_handle_gcmd_qie.
+    pub(crate) fn enable_q35(&mut self,r:&mut impl Registers,root:u64,queue:u64,budget:u32,
+        verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
+        self.enable_inner(r,root,queue,budget,true,verified_zero_and_pinned)
+    }
+    fn enable_inner(&mut self,r:&mut impl Registers,root:u64,queue:u64,budget:u32,
+        q35_delayed_readback:bool,mut verified_zero_and_pinned:impl FnMut()->bool)->Result<(),QiEnableError>{
+        if self.attempted{return Err(QiEnableError::State);}
+        // Any attempted activation consumes the owner; never retry an
+        // uncertain command and never reclaim its pinned memory.
+        self.attempted=true;
+        if [root,queue].iter().any(|&p|p&4095!=0 || !(0x100000..0x200000).contains(&p)) ||
+            root==queue{return Err(QiEnableError::Address);}
+        if !(1..=1_000_000).contains(&budget){return Err(QiEnableError::State);}
+        let ver=r.read32(0);let cap=r.read64(8);let ecap=r.read64(16);
+        let caps=crate::vtd::decode(crate::vtd::Registers{version:ver,cap,ecap,status:RTPS})
+            .map_err(|_|QiEnableError::Profile)?;
+        if !caps.queued_invalidation{return Err(QiEnableError::Profile);}
+        let before=r.read32(GSTS);
+        if before!=RTPS && before!=(RTPS|TES){return Err(QiEnableError::State);}
+        if r.read64(ROOT_ADDR)!=root || r.read64(IQH)!=0 || r.read64(IQT)!=0 ||
+            r.read64(IQA)!=0 || r.read32(QI_FSTS)&!0xff00!=0{return Err(QiEnableError::State);}
+        if !verified_zero_and_pinned(){return Err(QiEnableError::Memory);}
+        // QS=0 (256 slots), DW=0 (128-bit descriptors), no reserved bits.
+        r.write64(IQT,0);
+        r.write64(IQA,queue);
+        let staged=r.read64(IQA);
+        if (staged!=queue && !(q35_delayed_readback && staged==0)) ||
+            r.read64(IQT)!=0 || r.read64(IQH)!=0 ||
+            r.read32(GSTS)!=before || r.read64(ROOT_ADDR)!=root ||
+            !verified_zero_and_pinned(){return Err(QiEnableError::Readback);}
+        // Preserve TE if active; never echo the one-shot SRTP status.
+        r.write32(GCMD,(before&TES)|QIES);
+        for _ in 0..budget{
+            let s=r.read32(GSTS);
+            if r.read32(QI_FSTS)&!0xff00!=0 || r.read64(ROOT_ADDR)!=root{return Err(QiEnableError::State);}
+            if s==before|QIES{
+                if r.read64(IQA)!=queue || r.read64(IQH)!=0 || r.read64(IQT)!=0 ||
+                    !verified_zero_and_pinned(){return Err(QiEnableError::Readback);}
+                self.active=true;return Ok(());
+            }
+            if s!=before{return Err(QiEnableError::State);}
+            core::hint::spin_loop();
+        }
+        Err(QiEnableError::Timeout)
+    }
+}
+#[cfg(test)]
+mod qi_activation_tests{
+    use super::*;
+    struct Fake{status:u32,queue:u64,head:u64,tail:u64,ecap:u64,ack:bool,bad:bool,delayed:bool,cmd:u32,writes:usize}
+    impl Fake{fn new()->Self{Self{status:RTPS|TES,queue:0,head:0,tail:0,ecap:(0xf<<8)|2,
+        ack:true,bad:false,delayed:false,cmd:0,writes:0}}}
+    impl Registers for Fake{
+        fn read32(&mut self,o:usize)->u32{match o{0=>0x10,GSTS=>self.status,QI_FSTS=>0,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{8=>2|(6<<8)|(47<<16)|(0x22<<24)|(3<<40),
+            16=>self.ecap,ROOT_ADDR=>0x110000,IQH=>self.head,IQT=>self.tail,IQA=>if self.delayed && self.status&QIES==0{0}else{self.queue},_=>panic!()}}
+        fn write32(&mut self,o:usize,v:u32){assert_eq!(o,GCMD);self.cmd=v;self.writes+=1;
+            if self.ack{self.status|=QIES;}}
+        fn write64(&mut self,o:usize,v:u64){self.writes+=1;match o{IQT=>self.tail=v,IQA=>{if !self.bad{self.queue=v;}},_=>panic!()}}
+    }
+    #[test]fn enable_preserves_te_and_has_exact_address(){
+        let mut a=QiActivation::new();let mut b=Fake::new();
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,3,||true),Ok(()));
+        assert!(a.active());assert_eq!(b.cmd,TES|QIES);assert_eq!(b.queue,0x120000);
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,3,||true),Err(QiEnableError::State));
+    }
+    #[test]fn rejects_foreign_queue_and_missing_capability(){
+        for n in 0..4{let mut b=Fake::new();match n{0=>b.head=16,1=>b.tail=16,2=>b.queue=0x130000,_=>b.ecap&=!2};
+            let mut a=QiActivation::new();assert!(a.enable(&mut b,0x110000,0x120000,3,||true).is_err());
+            assert_eq!(b.writes,0);assert!(!a.active());}
+    }
+    #[test]fn timeout_and_readback_fail_terminally(){
+        let mut a=QiActivation::new();let mut b=Fake::new();b.ack=false;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Timeout));
+        b.ack=true;assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::State));
+        let mut a=QiActivation::new();let mut b=Fake::new();b.bad=true;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Readback));assert_eq!(b.cmd,0);
+    }
+    #[test]fn delayed_latch_is_fixture_only_and_post_readback_mandatory(){
+        let mut a=QiActivation::new();let mut b=Fake::new();b.delayed=true;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Readback));
+        assert_eq!(b.cmd,0);
+        let mut a=QiActivation::new();let mut b=Fake::new();b.delayed=true;
+        assert_eq!(a.enable_q35(&mut b,0x110000,0x120000,2,||true),Ok(()));
+        assert!(a.active());
+        let mut a=QiActivation::new();let mut b=Fake::new();b.delayed=true;b.bad=true;
+        assert_eq!(a.enable_q35(&mut b,0x110000,0x120000,2,||true),Err(QiEnableError::Readback));
+        assert!(!a.active());
+    }
+    #[test]fn invalid_memory_does_not_issue_command(){
+        let mut a=QiActivation::new();let mut b=Fake::new();
+        assert_eq!(a.enable(&mut b,0x110000,0x110000,2,||true),Err(QiEnableError::Address));assert_eq!(b.writes,0);
+        let mut a=QiActivation::new();assert_eq!(a.enable(&mut b,0x110000,0x120000,2,||false),Err(QiEnableError::Memory));
+        assert_eq!(b.writes,0);
+    }
+}
+
+// G05A.6d.13 — serialized QI producer for a permanently pinned ring.
+// Intel VT-d IQH/IQT/IQA, global IEC + status-write wait descriptor.
+// Memory implementation must be monitor-owned and coherent with the IOMMU.
+#[allow(dead_code)]
+pub(crate) trait QiMemory {
+    fn read_word(&mut self, offset:u16)->Option<u64>;
+    fn write_word(&mut self, offset:u16, value:u64)->bool;
+    fn read_status(&mut self)->Option<u32>;
+    fn write_status(&mut self,value:u32)->bool;
+    fn synchronize(&mut self)->bool;
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[allow(dead_code)]
+pub(crate) enum QiSubmitError { State, Address, Memory, Timeout, Foreign, Exhausted }
+#[allow(dead_code)]
+pub(crate) struct QiProducer { root:u64,queue:u64,status:u64,tail:u16,nonce:u32,retired:bool }
+#[allow(dead_code)]
+impl QiProducer {
+    pub(crate) fn new(root:u64,queue:u64,status:u64)->Option<Self>{
+        QiPair::new(queue,status,1,0,0).ok()?;
+        if root&4095!=0 || !(0x100000..0x200000).contains(&root) ||
+            root==queue || root==status&!4095{return None;}
+        Some(Self{root,queue,status,tail:0,nonce:0,retired:false})
+    }
+    fn healthy(&self,r:&mut (impl Registers+?Sized),expected:u32)->bool{
+        r.read32(GSTS)==expected && r.read64(ROOT_ADDR)==self.root &&
+            r.read64(IQA)==self.queue && r.read32(QI_FSTS)&!0xff00==0
+    }
+    pub(crate) fn submit(&mut self,r:&mut (impl Registers+?Sized),m:&mut impl QiMemory,
+        expected:u32,budget:u32)->Result<u32,QiSubmitError>{
+        if self.retired{return Err(QiSubmitError::State);}
+        let result=self.run(r,m,expected,budget);
+        if result.is_err(){self.retired=true;}result
+    }
+    fn run(&mut self,r:&mut (impl Registers+?Sized),m:&mut impl QiMemory,
+        expected:u32,budget:u32)->Result<u32,QiSubmitError>{
+        if !(1..=1_000_000).contains(&budget) ||
+            expected&!( (1<<24)|(1<<25)|(1<<23)) !=RTPS|TES|QIES ||
+            !self.healthy(r,expected) || r.read64(IQH)!=u64::from(self.tail) ||
+            r.read64(IQT)!=u64::from(self.tail){return Err(QiSubmitError::State);}
+        let nonce=self.nonce.checked_add(1).ok_or(QiSubmitError::Exhausted)?;
+        if m.read_status()!=Some(self.nonce){return Err(QiSubmitError::Foreign);}
+        let p=QiPair::new(self.queue,self.status,nonce,self.tail,self.tail)
+            .map_err(|_|QiSubmitError::Address)?;
+        if !m.write_status(0) || !m.synchronize() || m.read_status()!=Some(0){
+            return Err(QiSubmitError::Memory);}
+        for (off,word) in [(p.first,p.iec[0]),(p.first+8,p.iec[1]),
+            (p.second,p.wait[0]),(p.second+8,p.wait[1])]{
+            if !m.write_word(off,word){return Err(QiSubmitError::Memory);}
+        }
+        if !m.synchronize() || m.read_word(p.first)!=Some(p.iec[0]) ||
+            m.read_word(p.first+8)!=Some(p.iec[1]) || m.read_word(p.second)!=Some(p.wait[0]) ||
+            m.read_word(p.second+8)!=Some(p.wait[1]){return Err(QiSubmitError::Memory);}
+        if !self.healthy(r,expected) || r.read64(IQH)!=u64::from(self.tail) ||
+            r.read64(IQT)!=u64::from(self.tail) || m.read_status()!=Some(0){
+            return Err(QiSubmitError::State);}
+        r.write64(IQT,u64::from(p.next_tail));
+        let mut progress=0;
+        for _ in 0..budget{
+            if !self.healthy(r,expected) || r.read64(IQT)!=u64::from(p.next_tail){
+                return Err(QiSubmitError::State);}
+            let h=r.read64(IQH);
+            let step=if h==u64::from(p.first){0}else if h==u64::from(p.second){1}
+                else if h==u64::from(p.next_tail){2}else{return Err(QiSubmitError::Foreign);};
+            if step<progress{return Err(QiSubmitError::Foreign);}
+            progress=step;
+            if !m.synchronize(){return Err(QiSubmitError::Memory);}
+            match m.read_status(){
+                Some(0)=>{},
+                Some(v) if v==nonce=>{
+                    if h==u64::from(p.next_tail){
+                        if !self.healthy(r,expected) || r.read64(IQT)!=u64::from(p.next_tail) ||
+                            r.read64(IQH)!=u64::from(p.next_tail) || m.read_status()!=Some(nonce){
+                            return Err(QiSubmitError::State);}
+                        // The ring is monitor-owned; a changed descriptor is not
+                        // reusable even if the completion word matches.
+                        if m.read_word(p.first)!=Some(p.iec[0]) ||
+                            m.read_word(p.first+8)!=Some(p.iec[1]) ||
+                            m.read_word(p.second)!=Some(p.wait[0]) ||
+                            m.read_word(p.second+8)!=Some(p.wait[1]){
+                            return Err(QiSubmitError::Memory);
+                        }
+                        self.tail=p.next_tail;self.nonce=nonce;return Ok(nonce);
+                    }
+                },
+                _=>return Err(QiSubmitError::Foreign),
+            }
+            core::hint::spin_loop();
+        }
+        Err(QiSubmitError::Timeout)
+    }
+}
+#[cfg(test)]
+mod qi_producer_tests{
+    use super::*;
+    use std::{cell::Cell,rc::Rc};
+    const STATE:u32=RTPS|TES|QIES;
+    struct Fake{tail:u64,head:u64,ack:bool,status:Rc<Cell<u32>>,writes:u32,regress:bool,polls:u32}
+    impl Registers for Fake{
+        fn read32(&mut self,o:usize)->u32{match o{GSTS=>STATE,QI_FSTS=>0,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{ROOT_ADDR=>0x110000,IQA=>0x120000,IQH=>{if self.regress && self.writes>0{self.polls+=1;if self.polls==1{16}else{0}}else{self.head}},IQT=>self.tail,_=>panic!()}}
+        fn write32(&mut self,_:usize,_:u32){panic!()}
+        fn write64(&mut self,o:usize,v:u64){assert_eq!(o,IQT);self.tail=v;self.writes+=1;
+            if self.ack{self.head=v;self.status.set(self.writes);}}
+    }
+    struct Mem{words:[u64;512],status:Rc<Cell<u32>>,bad:bool,corrupt_after_ack:bool}
+    impl QiMemory for Mem{
+        fn read_word(&mut self,o:u16)->Option<u64>{Some(self.words[usize::from(o/8)] ^ if self.corrupt_after_ack && self.status.get()!=0 {1}else{0})}
+        fn write_word(&mut self,o:u16,v:u64)->bool{self.words[usize::from(o/8)]=if self.bad{v^1}else{v};true}
+        fn read_status(&mut self)->Option<u32>{Some(self.status.get())}
+        fn write_status(&mut self,v:u32)->bool{self.status.set(v);true}
+        fn synchronize(&mut self)->bool{true}
+    }
+    fn fixture()->(QiProducer,Fake,Mem){
+        let s=Rc::new(Cell::new(0));
+        (QiProducer::new(0x110000,0x120000,0x130000).unwrap(),
+         Fake{tail:0,head:0,ack:true,status:s.clone(),writes:0,regress:false,polls:0},
+         Mem{words:[0;512],status:s,bad:false,corrupt_after_ack:false})
+    }
+    #[test]fn completed_ring_wrap_and_fresh_nonces(){
+        let (mut p,mut r,mut m)=fixture();
+        for n in 1..=129{assert_eq!(p.submit(&mut r,&mut m,STATE,2),Ok(n));}
+        assert_eq!(r.tail,32);assert_eq!(r.head,32);assert_eq!(m.status.get(),129);
+    }
+    #[test]fn head_regression_retires_without_reusing_ring(){
+        let (mut p,mut r,mut m)=fixture();r.ack=false;r.regress=true;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,3),Err(QiSubmitError::Foreign));
+        assert_eq!(p.submit(&mut r,&mut m,STATE,3),Err(QiSubmitError::State));
+        assert_eq!(r.writes,1);
+    }
+    #[test]fn changed_descriptor_after_ack_retires_ring(){
+        let (mut p,mut r,mut m)=fixture();m.corrupt_after_ack=true;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Memory));
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));
+        assert_eq!(r.writes,1);
+    }
+    #[test]fn timeout_retires_even_after_late_ack(){
+        let (mut p,mut r,mut m)=fixture();r.ack=false;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Timeout));
+        r.head=r.tail;m.status.set(1);
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));assert_eq!(r.writes,1);
+    }
+    #[test]fn stale_completion_and_corrupted_descriptor_no_tail_write(){
+        let (mut p,mut r,mut m)=fixture();m.status.set(1);
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Foreign));assert_eq!(r.writes,0);
+        let (mut p,mut r,mut m)=fixture();m.bad=true;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::Memory));assert_eq!(r.writes,0);
+    }
+    #[test]fn foreign_head_and_overlapping_memory_refused(){
+        let (mut p,mut r,mut m)=fixture();r.head=16;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,2),Err(QiSubmitError::State));assert_eq!(r.writes,0);
+        assert!(QiProducer::new(0x110000,0x120000,0x110004).is_none());
     }
 }
