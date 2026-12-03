@@ -597,8 +597,10 @@ impl IrActivation {
         let mut ack=false;
         for _ in 0..budget{
             let s=r.read32(GSTS);
+            if r.read32(0x34)!=0 || r.read64(0x20)!=root || r.read64(0x90)!=queue ||
+                r.read64(IRTA)!=address{return Err(IrEnableError::State);}
             if s==before|SIRTP{ack=true;break;}
-            if s!=before || r.read32(0x34)!=0{return Err(IrEnableError::State);}
+            if s!=before{return Err(IrEnableError::State);}
             core::hint::spin_loop();
         }
         if !ack{return Err(IrEnableError::Timeout);}
@@ -612,7 +614,8 @@ impl IrActivation {
         let final_state=TE|RTPS|QIE|SIRTP|IRE;
         for _ in 0..budget{
             let s=r.read32(GSTS);
-            if r.read32(0x34)!=0{return Err(IrEnableError::State);}
+            if r.read32(0x34)!=0 || r.read64(0x20)!=root || r.read64(0x90)!=queue ||
+                r.read64(IRTA)!=address{return Err(IrEnableError::State);}
             if s==final_state{
                 if r.read64(IRTA)!=address || r.read64(0x20)!=root ||
                     r.read64(0x90)!=queue || !pinned_absent_and_masked(){return Err(IrEnableError::Readback);}
@@ -629,10 +632,10 @@ mod irta_activation_tests{
     use super::*;
     use crate::vtd_root::Registers;
     const BASE:u32=(1<<31)|(1<<30)|(1<<26);
-    struct Fake{status:u32,irta:u64,ecap:u64,ack:bool,cmds:Vec<u32>}
-    impl Fake{fn new()->Self{Self{status:BASE|(1<<23),irta:0,ecap:(0xf<<8)|10,ack:true,cmds:Vec::new()}}}
+    struct Fake{status:u32,irta:u64,ecap:u64,ack:bool,cmds:Vec<u32>,fault_on_ack:bool}
+    impl Fake{fn new()->Self{Self{status:BASE|(1<<23),irta:0,ecap:(0xf<<8)|10,ack:true,cmds:Vec::new(),fault_on_ack:false}}}
     impl Registers for Fake{
-        fn read32(&mut self,o:usize)->u32{match o{0=>0x10,0x1c=>self.status,0x34=>0,_=>panic!()}}
+        fn read32(&mut self,o:usize)->u32{match o{0=>0x10,0x1c=>self.status,0x34=>if self.fault_on_ack && !self.cmds.is_empty(){16}else{0},_=>panic!()}}
         fn read64(&mut self,o:usize)->u64{match o{8=>2|(6<<8)|(47<<16)|(0x22<<24)|(3<<40),
             16=>self.ecap,0x20=>0x110000,0x90=>0x120000,0xb8=>self.irta,_=>panic!()}}
         fn write32(&mut self,o:usize,v:u32){assert_eq!(o,0x18);self.cmds.push(v);
@@ -645,6 +648,11 @@ mod irta_activation_tests{
         assert_eq!(calls,1);assert!(a.active());assert_eq!(b.irta,0x130007);
         assert_eq!(b.cmds,[(1<<31)|(1<<26)|(1<<23)|(1<<24),(1<<31)|(1<<26)|(1<<25)]);
         assert_eq!(b.status,BASE|(1<<24)|(1<<25));
+    }
+    #[test]fn pointer_ack_with_fault_never_invalidates_or_enables(){
+        let mut a=IrActivation::new();let mut b=Fake::new();b.fault_on_ack=true;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,4,||true,|_|panic!()),Err(IrEnableError::State));
+        assert_eq!(b.cmds.len(),1);assert!(!a.active());
     }
     #[test]fn invalidation_failure_never_enables_and_never_retries(){
         let mut a=IrActivation::new();let mut b=Fake::new();
