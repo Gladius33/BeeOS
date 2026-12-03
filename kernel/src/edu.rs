@@ -144,7 +144,7 @@ impl IrqProbe{
         r.write_irq(0x60,1);
         if r.read_irq(0x24)!=1{return Err(Error::Readback);}
         // Do not acknowledge through an endpoint whose ownership has drifted.
-        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
+        if r.read_irq(0)!=0x010000ed || !authorized() || r.read_irq(0x24)!=1{return Err(Error::Readback);}
         // This is a device status witness, not CPU interrupt delivery.
         r.write_irq(0x64,1);
         if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
@@ -195,6 +195,20 @@ mod tests{
         let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
         let mut p=IrqProbe::new();let mut n=0;
         assert_eq!(p.pulse(&mut r,||{n+=1;n<3}),Err(Error::Readback));
+        assert_eq!(r.writes,[(0x60,1)]);
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_status_drift_before_ack(){
+        struct Drift{reads:u32,writes:Vec<(usize,u32)>}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;match self.reads{1=>0,2=>1,_=>3}},_=>panic!()}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
+        }
+        let mut r=Drift{reads:0,writes:Vec::new()};
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
         assert_eq!(r.writes,[(0x60,1)]);
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
