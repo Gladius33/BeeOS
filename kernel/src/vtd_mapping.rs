@@ -592,6 +592,8 @@ impl IrActivation {
         let address=table|7; // 2^(7+1) entries, EIME clear.
         r.write64(IRTA,address);
         if r.read64(IRTA)!=address || r.read32(GSTS)!=before{return Err(IrEnableError::Readback);}
+        if r.read64(0x20)!=root || r.read64(0x90)!=queue || r.read32(0x34)!=0 ||
+            !pinned_absent_and_masked(){return Err(IrEnableError::State);}
         // Preserve compatibility enable if already set during pointer setup.
         r.write32(GCMD,TE|QIE|(before&CFIS)|SIRTP);
         let mut ack=false;
@@ -648,6 +650,14 @@ mod irta_activation_tests{
         assert_eq!(calls,1);assert!(a.active());assert_eq!(b.irta,0x130007);
         assert_eq!(b.cmds,[(1<<31)|(1<<26)|(1<<23)|(1<<24),(1<<31)|(1<<26)|(1<<25)]);
         assert_eq!(b.status,BASE|(1<<24)|(1<<25));
+    }
+    #[test]fn lost_ownership_after_pointer_write_never_issues_command(){
+        let mut a=IrActivation::new();let mut b=Fake::new();let mut checks=0;
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,4,
+            ||{checks+=1;checks==1},|_|panic!()),Err(IrEnableError::State));
+        assert_eq!(b.irta,0x130007);assert!(b.cmds.is_empty());assert!(!a.active());
+        assert_eq!(a.enable(&mut b,0x110000,0x120000,0x130000,4,
+            ||true,|_|true),Err(IrEnableError::State));
     }
     #[test]fn pointer_ack_with_fault_never_invalidates_or_enables(){
         let mut a=IrActivation::new();let mut b=Fake::new();b.fault_on_ack=true;
