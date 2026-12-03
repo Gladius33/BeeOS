@@ -902,7 +902,7 @@ mod boot {
                         if !fixture_qi_activation(&map,&topology){line(b"BEE:QI:REJECT");finish(false);}
                         line(b"BEE:QI:ENABLE_PASS");
                         if !fixture_qi_completion(&map,&topology){line(b"BEE:QI:COMPLETION_REJECT");finish(false);}
-                        line(b"BEE:IR:DENY_ALL_PASS");
+                        line(b"BEE:IR:REVOCATION_PASS");
                         line(b"BEE:VTD:DUAL:COMPLETE");finish(true);
                     }
                     if fixture==1{
