@@ -2,8 +2,10 @@
 
 **Date:** 2026-11-30  
 **Status:** documented research direction, not implemented or adopted.  
-**Working name:** Bee Subject Language (BSL), provisional.  
+**Research object:** subject-oriented programming in ordinary Rust; no new language required.  
 **Scope:** Bee Core, Triphylax, service orchestration and future editions.
+
+**2026-12-03 clarification:** the primary research object is a programming paradigm, not a language. Any BSL/IR or surface syntax discussed below is a historical optional hypothesis, not a requirement or preferred implementation. Compare idiomatic Rust organizations directly, including kernel components where safety and performance permit. See [the experimental laboratory and USB audit plan](paradigm-lab-audit.md).
 
 ## 1. Purpose and terminology
 
