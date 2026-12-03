@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — G05A.6d.31–35
+- G05A.6d.26–30 merged a192741 (#101); combined CI 47162315412 passed (212 host tests, 17 QEMU cases), post-merge CI 47162626678 passed. G05A.6d.31 (#105, 541fa70), CI 47164884540 passed (212 host tests, 17 QEMU cases), live IRTE publication and revocation with exact QI completion and both endpoints disabled. G05A.6d.32 (#106, c49dcc3), CI 47165001569 passed (212 host tests, 17 QEMU cases), live masked MSI staging. G05A.6d.33–35 (#102–104), CIs 47164714592, 47164722362, 47164728261 passed (213, 214, 213 host tests respectively; boot-qemu passed). Combined integration pending. CPU interrupt delivery, concurrent ownership and physical hardware qualification remain open; no P0 closure.
+
 ## Unreleased — G05A.6d.26–30
 - G05A.6d.10–25 merged 8689bb2 (#94), CI 47117783599: 208 host tests and 17 QEMU cases. G05A.6d.26 (#100, 91729ea), CI 47161703071: 208 host tests and 17 QEMU cases, live BEE:IR:DENY_ALL_PASS after QI completion in fixed dual Q35 fixture; absent IRTEs, no MSI delivery or physical qualification. G05A.6d.27–30 (#96–99) each passed 209 host tests and boot-qemu, CIs 47161534431, 47161541818, 47161549917, 47161558699 respectively. Combined integration pending. P0 remains open.
 
