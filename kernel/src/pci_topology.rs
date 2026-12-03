@@ -237,6 +237,8 @@ fn enable_edu_at(node:Node,slot:u8,expected_bar:u64,
     let cmd=address(node.bdf,4).ok_or(Error::Invalid)?;
     let bar=address(node.bdf,0x10).ok_or(Error::Invalid)?;
     let target=node.info.command|4;
+    if read(id)!=0x11e81234 || read(cmd) as u16!=node.info.command&!4 ||
+        u64::from(read(bar))!=expected_bar{return Err(Error::Invalid);}
     write_command(cmd,target);
     if read(id)!=0x11e81234 || read(cmd) as u16!=target ||
         u64::from(read(bar))!=expected_bar{return Err(Error::Invalid);}
@@ -336,6 +338,14 @@ mod tests{
     fn edu_node()->Node{
         Node{bdf:Bdf{bus:0,device:4,function:0},bridge:None,
             info:pci::Function{device:4,function:0,vendor:0x1234,product:0x11e8,command:0x107,header:0,class:0xff}}
+    }
+    #[test]fn edu_enable_refuses_command_drift_after_bar_validation(){
+        let mut reads=0;
+        let result=enable_edu_bus_master(edu_node(),0xfeb00000,|a|match a&255{
+            0=>0x11e81234,4=>{reads+=1;if reads>2{0x101}else{0x103}},
+            0x10=>0xfeb00000,_=>panic!()
+        },|_,_|panic!("must not enable changed requester"));
+        assert_eq!(result,Err(Error::Invalid));
     }
     #[test]fn edu_bar_and_command_guard(){
         use core::cell::Cell;
