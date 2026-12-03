@@ -499,6 +499,8 @@ impl IrPublication {
         if b.read_entry(s)!=Some((lo,hi)){return Err(IrPublishError::Readback);}
         if !b.invalidate_iec(){return Err(IrPublishError::Invalidate);}
         if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
+        // Never erase a foreign entry installed during the invalidation.
+        if b.read_entry(s)!=Some((lo,hi)){return Err(IrPublishError::Readback);}
         if !b.write_word(s,true,0)||!b.write_word(s,false,0)||!b.synchronize(){return Err(IrPublishError::Sync);}
         if b.read_entry(s)!=Some((0,0)){return Err(IrPublishError::Readback);}
         if !b.masked_and_owned(s){return Err(IrPublishError::Mask);}
@@ -508,8 +510,8 @@ impl IrPublication {
 #[cfg(test)]
 mod ir_publication_tests {
     use super::*;
-    struct Fake{words:(u64,u64),log:Vec<u8>,masked:bool,ack:bool,sync:bool}
-    impl Fake{fn new()->Self{Self{words:(0,0),log:Vec::new(),masked:true,ack:true,sync:true}}}
+    struct Fake{words:(u64,u64),log:Vec<u8>,masked:bool,ack:bool,sync:bool,foreign_on_iec:bool}
+    impl Fake{fn new()->Self{Self{words:(0,0),log:Vec::new(),masked:true,ack:true,sync:true,foreign_on_iec:false}}}
     impl IrTableAccess for Fake{
         fn masked_and_owned(&mut self,_:u16)->bool{self.masked}
         fn read_entry(&mut self,_:u16)->Option<(u64,u64)>{Some(self.words)}
@@ -517,7 +519,7 @@ mod ir_publication_tests {
             if high{self.words.1=v;self.log.push(1)}else{self.words.0=v;self.log.push(if v&1!=0{3}else{2})}true
         }
         fn synchronize(&mut self)->bool{self.log.push(4);self.sync}
-        fn invalidate_iec(&mut self)->bool{self.log.push(5);self.ack}
+        fn invalidate_iec(&mut self)->bool{self.log.push(5);if self.foreign_on_iec{self.words.1^=1;}self.ack}
     }
     fn plan()->Irte{Irte::new(0x20,0x50,1,0x20,0x50,&[1]).unwrap()}
     #[test]fn present_last_absent_first_and_reuse(){
@@ -537,6 +539,13 @@ mod ir_publication_tests {
             assert_eq!(p.publish(plan(),&mut b),Err(if masked{IrPublishError::Readback}else{IrPublishError::Mask}));
             assert!(b.log.is_empty());
         }
+    }
+    #[test]fn foreign_entry_after_iec_is_not_erased_or_reused(){
+        let mut p=IrPublication::new(0,2).unwrap();let mut b=Fake::new();
+        p.publish(plan(),&mut b).unwrap();b.log.clear();b.foreign_on_iec=true;
+        assert_eq!(p.revoke(&mut b),Err(IrPublishError::Readback));
+        assert_eq!(b.log,[2,4,5]);assert_ne!(b.words,(0,0));
+        assert_eq!(p.publish(plan(),&mut b),Err(IrPublishError::State));
     }
     #[test]fn revoke_timeout_does_not_scrub_or_reuse(){
         let mut p=IrPublication::new(0,2).unwrap();let mut b=Fake::new();p.publish(plan(),&mut b).unwrap();
