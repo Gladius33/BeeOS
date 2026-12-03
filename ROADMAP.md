@@ -48,3 +48,7 @@ G05A.6d.7–9 merged f7758be (#77), combined CI 46758344836 passed (176 host tes
 ## G05A.6d.4–6 evidence
 
 G05A.6d.4 #70 CI 46753906624 passed (148 host tests, existing QEMU suite); guarded MCFG/ECAM model. G05A.6d.5 #71 CI 46753918465 passed (148 host tests and 17 QEMU cases); exact legacy xAPIC IRTE encoding model. G05A.6d.6 #72 CI 46753925264 passed (149 host tests and 17 QEMU cases); bounded abstract IEC completion protocol. Earlier G05A.6d.1–3 combined CI 46753203116 passed (154 host tests); reconciled #69 merged 0accb03. Combined 6d.4–6 CI pending. No live ECAM, IRTA or QI evidence; P0 remains open.
+
+## G05A.6d.13–25 integration evidence
+
+G05A.6d.13 and .15–.25: PR #82 CI 46837704483 passed (193 host tests, Q35 QI ENABLE_PASS and COMPLETION_PASS); PRs #83–#93 independently passed host-tests and boot-qemu. New model hardening #89–#93: CI 47117247876 / 47117255603 / 47117264822 / 47117272678 / 47117282601, respectively 195 / 191 / 191 / 196 / 178 host tests. Combined code candidate 175f40a (#94), CI 47117545190, 208 host tests passed; combined boot-qemu not yet confirmed at evidence capture. No live IRTA activation, MSI delivery, general concurrent hardware ownership or physical C01 qualification claimed. P0 remains open.
