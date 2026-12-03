@@ -293,6 +293,38 @@ impl MsiCapability {
         Ok(())
     }
 }
+// One-shot arming state machine for an already staged single MSI.
+// No live caller yet. A failed transition quarantines the owner.
+// Route admission and endpoint quiescence are independently verified.
+#[allow(dead_code)]
+pub(crate) struct MsiArming{attempted:bool,armed:bool}
+#[allow(dead_code)]
+impl MsiArming{
+    pub(crate) const fn new()->Self{Self{attempted:false,armed:false}}
+    pub(crate) fn armed(&self)->bool{self.armed}
+    pub(crate) fn arm(&mut self,c:&mut impl MsiConfig,identity:u32,cap:MsiCapability,msg:RemapMsi,
+        mut admitted_and_quiescent:impl FnMut()->bool)->Result<(),MsiStageError>{
+        if self.attempted{return Err(MsiStageError::State);}self.attempted=true;
+        let (addr,data)=msg.words();let o=cap.offset;
+        let d=o+if cap.wide{12}else{8};
+        if !admitted_and_quiescent()||MsiCapability::discover(c,identity)?!=cap||
+            c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data){return Err(MsiStageError::State);}
+        let header=c.read(o).ok_or(MsiStageError::Io)?;
+        if header>>16!=u32::from(cap.control)||header as u8!=5||
+            !admitted_and_quiescent()||c.read(0)!=Some(identity)||c.read(o)!=Some(header){
+            return Err(MsiStageError::State);
+        }
+        // Only the upper halfword of the capability header is writable here.
+        if !c.write16(o+2,cap.control|1){return Err(MsiStageError::Io);}
+        if c.read(o)!=Some(header|(1<<16))||c.read(0)!=Some(identity)||
+            c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
+            return Err(MsiStageError::Readback);
+        }
+        self.armed=true;Ok(())
+    }
+}
 #[cfg(test)]
 mod msi_stage_tests{
     use super::*;
@@ -305,9 +337,23 @@ mod msi_stage_tests{
         fn read(&mut self,o:u8)->Option<u32>{if o==0x34{self.root_reads+=1;if self.root_drift&&self.root_reads>1{return Some(0x60);}}Some(self.r[usize::from(o/4)])}
         fn write32(&mut self,o:u8,v:u32)->bool{self.writes.push((o,32,v));self.r[usize::from(o/4)]=if self.bad{v^1}else{v};true}
         fn write16(&mut self,o:u8,v:u16)->bool{self.writes.push((o,16,u32::from(v)));
-            let i=usize::from(o/4);self.r[i]=(self.r[i]&0xffff0000)|u32::from(v);true}
+            let i=usize::from(o/4);let shift=u32::from(o&2)*8;self.r[i]=(self.r[i]&!(0xffff<<shift))|(u32::from(v)<<shift);true}
     }
     fn msg()->RemapMsi{RemapMsi::new(1,256,1,0x20,0x20).unwrap()}
+    #[test]fn arm_requires_staging_and_admission_and_is_single_use(){
+        for wide in [false,true]{
+            let mut f=Fake::new(wide);let c=MsiCapability::discover(&mut f,ID).unwrap();
+            let mut a=MsiArming::new();
+            assert!(a.arm(&mut f,ID,c,msg(),||true).is_err());assert!(f.writes.is_empty());
+            c.stage(&mut f,ID,msg(),||true).unwrap();f.writes.clear();
+            let mut a=MsiArming::new();let mut checks=0;
+            assert!(a.arm(&mut f,ID,c,msg(),||{checks+=1;checks==1}).is_err());
+            assert!(f.writes.is_empty());assert!(!a.armed());
+            let mut a=MsiArming::new();assert_eq!(a.arm(&mut f,ID,c,msg(),||true),Ok(()));
+            assert!(a.armed());assert_eq!(f.writes,[(0x42,16,u32::from(c.control|1))]);
+            assert_eq!(a.arm(&mut f,ID,c,msg(),||true),Err(MsiStageError::State));
+        }
+    }
     #[test]fn stage_both_layouts_never_enables_msi(){
         for wide in [false,true]{let mut f=Fake::new(wide);let p=MsiCapability::discover(&mut f,ID).unwrap();
             assert_eq!(p.stage(&mut f,ID,msg(),||true),Ok(()));assert_eq!(f.r[0x40/4]&1<<16,0);
