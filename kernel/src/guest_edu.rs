@@ -882,6 +882,38 @@ impl pci::MsiConfig for GuestIrPci{
     fn write32(&mut self,_:u8,_:u32)->bool{false}
     fn write16(&mut self,_:u8,_:u16)->bool{false}
 }
+// Q35 terminal fixture only. Fixed requester 00:04.0; only conventional
+// MSI address/data writes, never MSI Enable or PCI command/status.
+struct GuestMsiStage;
+impl pci::MsiConfig for GuestMsiStage{
+    fn read(&mut self,offset:u8)->Option<u32>{
+        pci_topology::address(pci_topology::Bdf{bus:0,device:4,function:0},offset).map(fixture_pci_read)
+    }
+    fn write32(&mut self,offset:u8,value:u32)->bool{
+        if !(0x44..=0xfc).contains(&offset)||offset&3!=0{return false;}
+        let Some(address)=pci_topology::address(pci_topology::Bdf{bus:0,device:4,function:0},offset)else{return false;};
+        unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
+            asm!("out dx, eax",in("dx")0xcfcu16,in("eax")value,options(nostack,preserves_flags));}
+        true
+    }
+    fn write16(&mut self,offset:u8,value:u16)->bool{
+        if !(0x44..=0xfc).contains(&offset)||offset&3!=0{return false;}
+        let Some(address)=pci_topology::address(pci_topology::Bdf{bus:0,device:4,function:0},offset)else{return false;};
+        fixture_pci_write(address,value);true
+    }
+}
+fn fixture_msi_stage(topology:&pci_topology::Topology)->bool{
+    if unsafe{bee_vtd_fixture()}!=2{return false;}
+    fixture_pci_scope(||{
+        let owned=||topology.verify_disabled(fixture_pci_read).is_ok();
+        if !owned(){return false;}
+        let mut c=GuestMsiStage;
+        let Ok(cap)=pci::MsiCapability::discover(&mut c,0x11e81234)else{return false;};
+        let Ok(msg)=pci::RemapMsi::new(1,256,1,0x20,0x20)else{return false;};
+        if cap.stage(&mut c,0x11e81234,msg,owned).is_err(){return false;}
+        pci::MsiCapability::discover(&mut c,0x11e81234)==Ok(cap) && owned()
+    })
+}
 fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
     let pages=dual_translation_pages();
@@ -946,6 +978,9 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
             r.read64(0xb8)!=table|7 ||
             producer.submit(&mut r,&mut m,(3<<30)|(1<<26)|(1<<25)|(1<<24),1_000_000)!=Ok(131){return false;}
         line(b"BEE:IR:DENY_ALL_PASS");
+        if !fixture_msi_stage(topology){line(b"BEE:MSI:STAGE_REJECT");return false;}
+        if !absent() || r.read32(0x34)!=0{return false;}
+        line(b"BEE:MSI:STAGE_PASS");
         let mut backend=GuestIrTable{table,context:pages[1],root:pages[0],queue,regs:&mut r,
             producer:&mut producer,memory:&mut m,topology,nonce:131};
         let Ok(route)=vtd_mapping::Irte::new(0x20,0x50,0,0x20,0x50,&[0])else{return false;};
