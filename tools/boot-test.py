@@ -21,7 +21,7 @@ def run_case(name, expected):
            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel",
            f"build/{'bee-vtd-dual-lab' if dual else 'bee-vtd-lab' if fixture else 'bee' if iommu else name}.bin"]
     if iommu:
-        cmd.extend(["-device", "intel-iommu"])
+        cmd.extend(["-device", "intel-iommu,intremap=on" if name == "bee-vtd-dual-lab" else "intel-iommu"])
     if name in ("bee-dmar-edu", "bee-vtd-lab", "bee-vtd-dual-lab", "bee-vtd-dual-missing", "bee-dmar-dual"):
         cmd.extend(["-device", "edu,addr=0x4"])
     if name in ("bee-vtd-dual-lab", "bee-dmar-dual"):
@@ -47,7 +47,7 @@ def run_case(name, expected):
         if name == "bee-vtd-dual-lab":
             markers.extend(["BEE:VTD:DUAL:IDENTITY_PASS", "BEE:PCI:BME:PASS",
                             "BEE:PCI:BME_RECHECK:PASS", "BEE:ECAM:IDENTITY_PASS", "BEE:VTD:DUAL:CONTROL_PASS", "BEE:VTD:INVALIDATE:PASS",
-                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:PUBLISHED_PASS", "BEE:VTD:DUAL:SELECTED_PASS", "BEE:VTD:DUAL:OVERLAP_LOAD_PASS", "BEE:VTD:DUAL:OVERLAP_STORE_PASS", "BEE:VTD:DUAL:BUSY_REVOKE_REFUSED", "BEE:VTD:DUAL:PEER_DENIAL_PASS", "BEE:VTD:DUAL:INDEPENDENT_REVOKE_PASS", "BEE:VTD:DUAL:REUSE_SCRUB_PASS", "BEE:VTD:DUAL:REASSIGN_PASS", "BEE:VTD:DUAL:REUSE_REVOKE_PASS", "BEE:VTD:DUAL:UNPUBLISHED_PASS", "BEE:QI:ENABLE_PASS", "BEE:QI:COMPLETION_PASS", "BEE:VTD:DUAL:COMPLETE"])
+                            "BEE:VTD:DUAL:TE_PASS", "BEE:VTD:DUAL:DENY_ALL_PASS", "BEE:VTD:DUAL:PUBLISHED_PASS", "BEE:VTD:DUAL:SELECTED_PASS", "BEE:VTD:DUAL:OVERLAP_LOAD_PASS", "BEE:VTD:DUAL:OVERLAP_STORE_PASS", "BEE:VTD:DUAL:BUSY_REVOKE_REFUSED", "BEE:VTD:DUAL:PEER_DENIAL_PASS", "BEE:VTD:DUAL:INDEPENDENT_REVOKE_PASS", "BEE:VTD:DUAL:REUSE_SCRUB_PASS", "BEE:VTD:DUAL:REASSIGN_PASS", "BEE:VTD:DUAL:REUSE_REVOKE_PASS", "BEE:VTD:DUAL:UNPUBLISHED_PASS", "BEE:QI:ENABLE_PASS", "BEE:QI:COMPLETION_PASS", "BEE:IR:DENY_ALL_PASS", "BEE:VTD:DUAL:COMPLETE"])
             forbidden.append("BEE:VTD:DUAL:REJECT")
             ids = [int(l.split("=")[1],16) for l in log.splitlines() if l.startswith("BEE:PCI:BDF_ID=")]
             if len(ids)!=7 or ids.count(0x0400123411e8)!=1 or ids.count(0x0500123411e8)!=1:
