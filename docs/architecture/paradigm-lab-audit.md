@@ -1,13 +1,13 @@
 # G05B — Rust programming-paradigm laboratory and physical audit plan
 
-Status: experimental branch only. No production adoption, no physical boot image qualified.
+Status: experimental branch only. No production adoption or physical hardware qualification. A standalone UEFI removable-media prototype has passed OVMF/QEMU; it is not Bee Core.
 The research question is how to organize ordinary Rust programs, not how to create a language.
 No custom compiler, interpreter, BSL syntax or runtime is required.
 
 ## Comparison contract
-Five initial variants are implemented in kernel/src/paradigm_lab.rs: procedural,
+Seven initial variants are implemented in kernel/src/paradigm_lab.rs: procedural,
 object-style (struct/impl), functional fold, data-oriented columns, and subject-oriented
-typed task binding. They share the exact transition contract, input sequence and
+typed task binding, synchronous actor-message dispatch and event-driven dispatch. They share the exact transition contract, input sequence and
 evidence output. The host runner checks full traces and final states, not just totals.
 This first experiment isolates orchestration/layout costs; it does not establish
 a general paradigm, security enforcement or algorithmic superiority.
@@ -30,7 +30,7 @@ combined executable size, exact trace agreement, test output and timing distribu
 The initial report measures wall-clock batch time only; memory, per-variant binary size,
 concurrency, power and actual hardware effects remain unmeasured.
 
-## USB qualification design (not implemented)
+## USB qualification design (partially implemented)
 1. Keep the research branch separate and periodically update it from reviewed main
    without overwriting experiment results. Never use an experimental image as production.
 2. Build a single read-only bootable x86-64 USB image with a menu: baseline,
@@ -65,3 +65,9 @@ timings. Measure RAM/stack/heap separately, and per-variant binary sizes with eq
 compiler flags; measure maintenance effort on controlled changes. No change to the
 production security backlog, Triphylax authorities or core roadmap without reviewed
 evidence. Keep experimental work off the mandatory G05A/G05 critical path.
+
+## Observed evidence — 2026-12-03
+
+CI 47162080885 at a2e7c1d: host-tests, boot-qemu and paradigm-uefi passed. Host tests: 213 passed, including five standalone model tests. Seven variants, 30 samples of 4096 operations each. Median batch ns: procedural 15518; object 15262.5; functional 33971; data-oriented 12556; subject-oriented 19478.5; actor-message 23046.5; event-driven 18096.5. This is a shared synthetic contract, not an architecture-wide result. Actor and event dispatch are synchronous, not actual concurrent runtimes. Results can vary by runner and compiler.
+
+The UEFI image is a standalone no_std application, not the kernel. It runs seven variants in order on 128 fixed requests, checks exact trace equivalence and prints ordered pass markers. OVMF/QEMU verified the exact read-only image, and its SHA-256 remained unchanged. Artifacts: host audit 15754946538, experimental UEFI image 15754201790. The image includes source revision, compiler, checksums, serial log and QEMU audit JSON. No internal disk access by the application, no device reassignment, no network or firmware changes. The firmware itself is outside the experiment's guarantees. No physical boot, selectable menu, physical timing, persistence or secure-boot signature is qualified yet. Do not mix with QEMU-only EDU/VT-d images.
