@@ -143,6 +143,8 @@ impl IrqProbe{
         if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
         r.write_irq(0x60,1);
         if r.read_irq(0x24)!=1{return Err(Error::Readback);}
+        // Do not acknowledge through an endpoint whose ownership has drifted.
+        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
         // This is a device status witness, not CPU interrupt delivery.
         r.write_irq(0x64,1);
         if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
@@ -187,6 +189,13 @@ mod tests{
         let mut r=IrqFake{status:0,writes:Vec::new(),stuck:true};let mut p=IrqProbe::new();let mut n=0;
         assert!(p.pulse(&mut r,||{n+=1;n==1}).is_err());assert!(r.writes.is_empty());
         let mut p=IrqProbe::new();assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_does_not_ack_after_authority_loss(){
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        let mut p=IrqProbe::new();let mut n=0;
+        assert_eq!(p.pulse(&mut r,||{n+=1;n<3}),Err(Error::Readback));
+        assert_eq!(r.writes,[(0x60,1)]);
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
