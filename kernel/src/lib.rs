@@ -36,6 +36,10 @@ mod smp_scheduler;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod triphylax_model;
 
+// Experimental model: host tests only, never linked into the physical kernel.
+#[cfg(test)]
+mod paradigm_lab;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rights(u8);
 impl Rights {
