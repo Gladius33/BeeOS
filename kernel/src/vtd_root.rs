@@ -438,7 +438,7 @@ mod iec_protocol_tests {
 }
 
 // G05A.6d.9 — Intel VT-d 128-bit queued invalidation descriptors,
-// global IEC (type 4), wait (type 5, SW bit 6, FN bit 7).
+// global IEC (type 4), wait (type 5, SW bit 5, FN bit 6).
 // Fixed 4 KiB queue with 256 descriptors, one always unused. The caller
 // independently owns pinned queue/status pages and must check QI state.
 // No live queue register access or descriptor publication in this model.
@@ -681,18 +681,23 @@ impl QiProducer {
             r.read64(IQT)!=u64::from(self.tail) || m.read_status()!=Some(0){
             return Err(QiSubmitError::State);}
         r.write64(IQT,u64::from(p.next_tail));
+        let mut progress=0;
         for _ in 0..budget{
             if !self.healthy(r,expected) || r.read64(IQT)!=u64::from(p.next_tail){
                 return Err(QiSubmitError::State);}
             let h=r.read64(IQH);
-            if h!=u64::from(p.first) && h!=u64::from(p.second) && h!=u64::from(p.next_tail){
-                return Err(QiSubmitError::Foreign);}
+            let step=if h==u64::from(p.first){0}else if h==u64::from(p.second){1}
+                else if h==u64::from(p.next_tail){2}else{return Err(QiSubmitError::Foreign);};
+            if step<progress{return Err(QiSubmitError::Foreign);}
+            progress=step;
             if !m.synchronize(){return Err(QiSubmitError::Memory);}
             match m.read_status(){
                 Some(0)=>{},
                 Some(v) if v==nonce=>{
                     if h==u64::from(p.next_tail){
-                        if !self.healthy(r,expected){return Err(QiSubmitError::State);}
+                        if !self.healthy(r,expected) || r.read64(IQT)!=u64::from(p.next_tail) ||
+                            r.read64(IQH)!=u64::from(p.next_tail) || m.read_status()!=Some(nonce){
+                            return Err(QiSubmitError::State);}
                         self.tail=p.next_tail;self.nonce=nonce;return Ok(nonce);
                     }
                 },
@@ -708,10 +713,10 @@ mod qi_producer_tests{
     use super::*;
     use std::{cell::Cell,rc::Rc};
     const STATE:u32=RTPS|TES|QIES;
-    struct Fake{tail:u64,head:u64,ack:bool,status:Rc<Cell<u32>>,writes:u32}
+    struct Fake{tail:u64,head:u64,ack:bool,status:Rc<Cell<u32>>,writes:u32,regress:bool,polls:u32}
     impl Registers for Fake{
         fn read32(&mut self,o:usize)->u32{match o{GSTS=>STATE,QI_FSTS=>0,_=>panic!()}}
-        fn read64(&mut self,o:usize)->u64{match o{ROOT_ADDR=>0x110000,IQA=>0x120000,IQH=>self.head,IQT=>self.tail,_=>panic!()}}
+        fn read64(&mut self,o:usize)->u64{match o{ROOT_ADDR=>0x110000,IQA=>0x120000,IQH=>{if self.regress && self.writes>0{self.polls+=1;if self.polls==1{16}else{0}}else{self.head}},IQT=>self.tail,_=>panic!()}}
         fn write32(&mut self,_:usize,_:u32){panic!()}
         fn write64(&mut self,o:usize,v:u64){assert_eq!(o,IQT);self.tail=v;self.writes+=1;
             if self.ack{self.head=v;self.status.set(self.writes);}}
@@ -727,13 +732,19 @@ mod qi_producer_tests{
     fn fixture()->(QiProducer,Fake,Mem){
         let s=Rc::new(Cell::new(0));
         (QiProducer::new(0x110000,0x120000,0x130000).unwrap(),
-         Fake{tail:0,head:0,ack:true,status:s.clone(),writes:0},
+         Fake{tail:0,head:0,ack:true,status:s.clone(),writes:0,regress:false,polls:0},
          Mem{words:[0;512],status:s,bad:false})
     }
     #[test]fn completed_ring_wrap_and_fresh_nonces(){
         let (mut p,mut r,mut m)=fixture();
         for n in 1..=129{assert_eq!(p.submit(&mut r,&mut m,STATE,2),Ok(n));}
         assert_eq!(r.tail,32);assert_eq!(r.head,32);assert_eq!(m.status.get(),129);
+    }
+    #[test]fn head_regression_retires_without_reusing_ring(){
+        let (mut p,mut r,mut m)=fixture();r.ack=false;r.regress=true;
+        assert_eq!(p.submit(&mut r,&mut m,STATE,3),Err(QiSubmitError::Foreign));
+        assert_eq!(p.submit(&mut r,&mut m,STATE,3),Err(QiSubmitError::State));
+        assert_eq!(r.writes,1);
     }
     #[test]fn timeout_retires_even_after_late_ack(){
         let (mut p,mut r,mut m)=fixture();r.ack=false;
