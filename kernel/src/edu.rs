@@ -183,9 +183,29 @@ impl IrqGate {
             .map_err(|_| Error::Busy)?;
         IrqProbe::new().pulse(r, authorized)
     }
+    // A revocation request racing an admitted operation cannot prove drain.
+    // Expose only the software admission state, never hardware completion.
+    pub(crate) fn admission_consumed(&self) -> bool {
+        self.state.load(core::sync::atomic::Ordering::Acquire) != 0
+    }
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_admission_state_is_monotonic(){
+        let gate=IrqGate::new();
+        assert!(!gate.admission_consumed());
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(gate.admission_consumed());
+            true
+        }),Ok(()));
+        assert!(gate.admission_consumed());
+        assert!(!gate.revoke());
+        assert!(gate.admission_consumed());
+        let revoked=IrqGate::new();
+        assert!(revoked.revoke());
+        assert!(revoked.admission_consumed());
+    }
     #[test]fn irq_gate_revocation_before_admission_denies_all_access(){
         struct Forbidden;
         impl IrqRegisters for Forbidden {
