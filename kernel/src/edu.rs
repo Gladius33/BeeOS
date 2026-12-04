@@ -149,6 +149,8 @@ impl IrqProbe{
         // This is a device status witness, not CPU interrupt delivery.
         r.write_irq(0x64,1);
         if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
+        // Reject a new pending interrupt observed during final ownership validation.
+        if r.read_irq(0x24)!=0{return Err(Error::Readback);}
         Ok(())
     }
 }
@@ -225,6 +227,20 @@ mod tests{
         let mut p=IrqProbe::new();
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
         assert!(r.writes.is_empty());
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_pending_status_during_final_validation(){
+        struct Drift{reads:u32,writes:Vec<(usize,u32)>}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;match self.reads{1|2|5=>0,3|4=>1,_=>2}},_=>panic!()}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
+        }
+        let mut r=Drift{reads:0,writes:Vec::new()};
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(r.writes,[(0x60,1),(0x64,1)]);
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
