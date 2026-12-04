@@ -166,6 +166,14 @@ impl IrqGate {
     pub(crate) const fn new() -> Self {
         Self { state: core::sync::atomic::AtomicU8::new(0) }
     }
+    // Close admission before a monitor starts hardware teardown. An already
+    // admitted operation is not drained by this method; false requires the
+    // caller to retain quarantine and obtain independent completion evidence.
+    pub(crate) fn revoke(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
     // A gate is deliberately single-use, even on failure. Re-admission
     // requires an independent monitor-controlled hardware teardown.
     pub(crate) fn pulse(&self, r: &mut impl IrqRegisters,
@@ -178,6 +186,28 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_revocation_before_admission_denies_all_access(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self, _:usize)->u32 { panic!("revoked gate read") }
+            fn write_irq(&mut self, _:usize, _:u32) { panic!("revoked gate write") }
+        }
+        let gate=IrqGate::new();
+        assert!(gate.revoke());
+        assert!(!gate.revoke());
+        assert_eq!(gate.pulse(&mut Forbidden, ||panic!("revoked authority")),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_revocation_during_admission_cannot_claim_drain(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.revoke());
+            false
+        }),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+        assert!(!gate.revoke());
+        assert_eq!(gate.pulse(&mut r,||panic!("reopened")),Err(Error::Busy));
+    }
     #[test]fn irq_gate_denies_reentrant_and_later_callers(){
         let gate=IrqGate::new();
         let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
