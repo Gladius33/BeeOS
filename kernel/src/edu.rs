@@ -243,6 +243,23 @@ mod tests{
         assert_eq!(r.writes,[(0x60,1),(0x64,1)]);
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
+    #[test]fn irq_probe_rejects_identity_drift_at_each_checkpoint(){
+        struct Drift{inner:IrqFake,reads:u32,fail_at:u32}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0{self.reads+=1;if self.reads==self.fail_at{return u32::MAX;}}
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        for fail_at in 1..=4{
+            let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,fail_at};
+            let mut p=IrqProbe::new();
+            assert!(p.pulse(&mut r,||true).is_err());
+            assert_eq!(r.inner.writes.len(),match fail_at{1|2=>0,3=>1,_=>2});
+            assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+        }
+    }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
     #[test]fn fixed_canaries_and_transfer_order(){
         let mut f=Fake::new();
