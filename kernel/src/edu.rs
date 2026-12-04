@@ -188,11 +188,33 @@ impl IrqGate {
         use core::sync::atomic::Ordering;
         self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Busy)?;
-        IrqProbe::new().pulse(r, || {
+        // Reserve each write atomically against revocation. A reservation
+        // preceding revocation may still finish; teardown must wait for
+        // independent drain evidence. No new reservation follows revocation.
+        struct Guarded<'a, R> { gate: &'a IrqGate, inner: &'a mut R, denied: bool }
+        impl<R: IrqRegisters> IrqRegisters for Guarded<'_, R> {
+            fn read_irq(&mut self, offset: usize) -> u32 {
+                self.inner.read_irq(offset)
+            }
+            fn write_irq(&mut self, offset: usize, value: u32) {
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.write_irq(offset, value);
+                } else {
+                    self.denied = true;
+                }
+            }
+        }
+        let mut guarded = Guarded { gate: self, inner: r, denied: false };
+        let result = IrqProbe::new().pulse(&mut guarded, || {
             self.state.load(Ordering::Acquire) == 1
                 && authorized()
                 && self.state.load(Ordering::Acquire) == 1
-        })
+        });
+        if guarded.denied || self.revocation_requested() && result.is_ok() {
+            Err(Error::Readback)
+        } else {
+            result
+        }
     }
     // A sticky request is not evidence that any in-flight MMIO has drained.
     pub(crate) fn revocation_requested(&self) -> bool {
@@ -275,6 +297,27 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||false),Err(Error::Busy));
         assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
         assert!(r.writes.is_empty());
+    }
+
+    #[test]fn irq_gate_denies_write_after_revocation_during_status_read(){
+        struct Racing<'a>{gate:&'a IrqGate,inner:IrqFake,reads:u32,revoke_at:u32}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0x24{
+                    self.reads+=1;
+                    if self.reads==self.revoke_at{assert!(!self.gate.revoke());}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        for (revoke_at,expected) in [(2,0),(4,1)]{
+            let gate=IrqGate::new();
+            let mut r=Racing{gate:&gate,inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,revoke_at};
+            assert!(gate.pulse(&mut r,||true).is_err());
+            assert_eq!(r.inner.writes.len(),expected);
+            assert!(gate.revocation_requested());
+        }
     }
 
     use super::*;
