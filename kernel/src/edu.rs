@@ -154,8 +154,50 @@ impl IrqProbe{
         Ok(())
     }
 }
+// Software-only exclusive gate for a single monitor-owned endpoint.
+// All competing callers must share this instance. This does not exclude
+// firmware, hardware or MMIO callers that bypass the gate.
+#[allow(dead_code)]
+pub(crate) struct IrqGate {
+    state: core::sync::atomic::AtomicU8,
+}
+#[allow(dead_code)]
+impl IrqGate {
+    pub(crate) const fn new() -> Self {
+        Self { state: core::sync::atomic::AtomicU8::new(0) }
+    }
+    // A gate is deliberately single-use, even on failure. Re-admission
+    // requires an independent monitor-controlled hardware teardown.
+    pub(crate) fn pulse(&self, r: &mut impl IrqRegisters,
+        authorized: impl FnMut() -> bool) -> Result<(), Error> {
+        use core::sync::atomic::Ordering;
+        self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Busy)?;
+        IrqProbe::new().pulse(r, authorized)
+    }
+}
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_denies_reentrant_and_later_callers(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        let mut other=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert_eq!(gate.pulse(&mut other,||panic!("competing authority")),Err(Error::Busy));
+            true
+        }),Ok(()));
+        assert!(other.writes.is_empty());
+        assert_eq!(gate.pulse(&mut other,||true),Err(Error::Busy));
+        assert!(other.writes.is_empty());
+    }
+    #[test]fn irq_gate_failure_never_reopens_admission(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||false),Err(Error::Busy));
+        assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+    }
+
     use super::*;
     struct Fake{id:u32,values:[u64;4],writes:Vec<(usize,u64)>,reads:u8,mode:u8}
     impl Fake{fn new()->Self{Self{id:0x010000ed,values:[0;4],writes:Vec::new(),reads:0,mode:0}}}
