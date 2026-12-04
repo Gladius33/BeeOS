@@ -273,6 +273,19 @@ mod tests{
             assert_eq!(r.writes.as_slice(),expected);
         }
     }
+    #[test]fn irq_probe_consumed_never_touches_registers_even_with_new_authority(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden{
+            fn read_irq(&mut self,_:usize)->u32{panic!("consumed probe read MMIO")}
+            fn write_irq(&mut self,_:usize,_:u32){panic!("consumed probe wrote MMIO")}
+        }
+        for allowed in [false,true]{
+            let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+            let mut p=IrqProbe::new();
+            assert_eq!(p.pulse(&mut r,||allowed),if allowed{Ok(())}else{Err(Error::Busy)});
+            assert_eq!(p.pulse(&mut Forbidden,||panic!("consumed probe checked authority")),Err(Error::Busy));
+        }
+    }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
     #[test]fn fixed_canaries_and_transfer_order(){
         let mut f=Fake::new();
