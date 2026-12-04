@@ -286,6 +286,24 @@ mod tests{
             assert_eq!(p.pulse(&mut Forbidden,||panic!("consumed probe checked authority")),Err(Error::Busy));
         }
     }
+    #[test]fn irq_probe_rejects_all_unexpected_status_bits_after_raise(){
+        struct Unexpected{status:u32,writes:Vec<(usize,u32)>,extra:u32}
+        impl IrqRegisters for Unexpected{
+            fn read_irq(&mut self,o:usize)->u32{match o{0=>0x010000ed,0x24=>self.status,_=>panic!()}}
+            fn write_irq(&mut self,o:usize,v:u32){
+                self.writes.push((o,v));
+                assert_eq!(o,0x60);
+                self.status=v|self.extra;
+            }
+        }
+        for bit in 1..32{
+            let mut r=Unexpected{status:0,writes:Vec::new(),extra:1u32<<bit};
+            let mut p=IrqProbe::new();
+            assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+            assert_eq!(r.writes,[(0x60,1)]);
+            assert_eq!(p.pulse(&mut r,||panic!("consumed probe")),Err(Error::Busy));
+        }
+    }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
     #[test]fn fixed_canaries_and_transfer_order(){
         let mut f=Fake::new();
