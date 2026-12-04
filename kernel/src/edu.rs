@@ -141,6 +141,7 @@ impl IrqProbe{
         if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
         if !authorized()||r.read_irq(0x24)!=0{return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
+        if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         r.write_irq(0x60,1);
         if r.read_irq(0x24)!=1{return Err(Error::Readback);}
         // Do not acknowledge through an endpoint whose ownership has drifted.
@@ -202,7 +203,7 @@ mod tests{
         struct Drift{reads:u32,writes:Vec<(usize,u32)>}
         impl IrqRegisters for Drift{
             fn read_irq(&mut self,o:usize)->u32{
-                match o{0=>0x010000ed,0x24=>{self.reads+=1;match self.reads{1=>0,2=>1,_=>3}},_=>panic!()}
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;match self.reads{1|2=>0,3=>1,_=>3}},_=>panic!()}
             }
             fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
         }
@@ -210,6 +211,20 @@ mod tests{
         let mut p=IrqProbe::new();
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
         assert_eq!(r.writes,[(0x60,1)]);
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_status_drift_before_raise(){
+        struct Drift{reads:u32,writes:Vec<(usize,u32)>}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;if self.reads==1{0}else{2}},_=>panic!()}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
+        }
+        let mut r=Drift{reads:0,writes:Vec::new()};
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+        assert!(r.writes.is_empty());
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
