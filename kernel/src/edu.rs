@@ -260,6 +260,19 @@ mod tests{
             assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
         }
     }
+    #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
+        for fail_at in 1..=4{
+            let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+            let mut p=IrqProbe::new();
+            let mut checks=0;
+            assert!(p.pulse(&mut r,||{checks+=1;checks!=fail_at}).is_err());
+            assert_eq!(checks,fail_at);
+            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2=>0,3=>1,_=>2}];
+            assert_eq!(r.writes.as_slice(),expected);
+            assert_eq!(p.pulse(&mut r,||panic!("consumed probe consulted authority")),Err(Error::Busy));
+            assert_eq!(r.writes.as_slice(),expected);
+        }
+    }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
     #[test]fn fixed_canaries_and_transfer_order(){
         let mut f=Fake::new();
