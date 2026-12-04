@@ -171,17 +171,32 @@ impl IrqGate {
     // caller to retain quarantine and obtain independent completion evidence.
     pub(crate) fn revoke(&self) -> bool {
         use core::sync::atomic::Ordering;
-        self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        match self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(1) => {
+                // Preserve a racing request without claiming hardware drain.
+                let _ = self.state.compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire);
+                false
+            }
+            Err(_) => false,
+        }
     }
     // A gate is deliberately single-use, even on failure. Re-admission
     // requires an independent monitor-controlled hardware teardown.
     pub(crate) fn pulse(&self, r: &mut impl IrqRegisters,
-        authorized: impl FnMut() -> bool) -> Result<(), Error> {
+        mut authorized: impl FnMut() -> bool) -> Result<(), Error> {
         use core::sync::atomic::Ordering;
         self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Busy)?;
-        IrqProbe::new().pulse(r, authorized)
+        IrqProbe::new().pulse(r, || {
+            self.state.load(Ordering::Acquire) == 1
+                && authorized()
+                && self.state.load(Ordering::Acquire) == 1
+        })
+    }
+    // A sticky request is not evidence that any in-flight MMIO has drained.
+    pub(crate) fn revocation_requested(&self) -> bool {
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3)
     }
     // A revocation request racing an admitted operation cannot prove drain.
     // Expose only the software admission state, never hardware completion.
@@ -191,6 +206,20 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_latches_revocation_even_if_authority_returns_true(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert!(!gate.revocation_requested());
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.revoke());
+            assert!(gate.revocation_requested());
+            true
+        }),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+        assert!(gate.revocation_requested());
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+    }
     #[test]fn irq_gate_admission_state_is_monotonic(){
         let gate=IrqGate::new();
         assert!(!gate.admission_consumed());
