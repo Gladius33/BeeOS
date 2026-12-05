@@ -141,6 +141,7 @@ impl IrqProbe{
         // Reject absent authority before the first device access.
         if !authorized(){return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
+        if !authorized(){return Err(Error::Busy);}
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
@@ -277,6 +278,21 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_probe_authority_lost_during_identity_read_denies_next_read(){
+        use core::cell::Cell;
+        struct Drift<'a>(&'a Cell<bool>);
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert_eq!(o,0);
+                assert!(self.0.replace(false));
+                0x010000ed
+            }
+            fn write_irq(&mut self,_:usize,_:u32){panic!("unauthorized write")}
+        }
+        let authority=Cell::new(true);
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut Drift(&authority),||authority.get()),Err(Error::Busy));
+    }
     #[test]fn irq_gate_revocation_during_reserved_read_blocks_followup_access(){
         struct Racing<'a>{gate:&'a IrqGate,reads:usize}
         impl IrqRegisters for Racing<'_>{
@@ -736,13 +752,13 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
-        for fail_at in 1..=7{
+        for fail_at in 1..=8{
             let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
             let mut p=IrqProbe::new();
             let mut checks=0;
             assert!(p.pulse(&mut r,||{checks+=1;checks!=fail_at}).is_err());
             assert_eq!(checks,fail_at);
-            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2|3=>0,4|5=>1,_=>2}];
+            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2|3|4=>0,5|6=>1,_=>2}];
             assert_eq!(r.writes.as_slice(),expected);
             assert_eq!(p.pulse(&mut r,||panic!("consumed probe consulted authority")),Err(Error::Busy));
             assert_eq!(r.writes.as_slice(),expected);
