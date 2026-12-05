@@ -178,6 +178,10 @@ impl IrqGate {
                 let _ = self.state.compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire);
                 false
             }
+            Err(4) => {
+                let _ = self.state.compare_exchange(4, 3, Ordering::AcqRel, Ordering::Acquire);
+                false
+            }
             Err(_) => false,
         }
     }
@@ -210,7 +214,9 @@ impl IrqGate {
                 && authorized()
                 && self.state.load(Ordering::Acquire) == 1
         });
-        if guarded.denied || self.revocation_requested() && result.is_ok() {
+        // Linearize successful software completion against a racing revoke.
+        // This is not a hardware drain witness and never reopens admission.
+        if guarded.denied || (result.is_ok() && self.state.compare_exchange(1, 4, Ordering::AcqRel, Ordering::Acquire).is_err()) {
             Err(Error::Readback)
         } else {
             result
@@ -241,6 +247,17 @@ mod tests{
         assert!(gate.revocation_requested());
         assert!(!gate.revoke());
         assert!(gate.revocation_requested());
+    }
+    #[test]fn irq_gate_success_is_terminal_but_not_hardware_drain(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||true),Ok(()));
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),4);
+        assert!(!gate.revocation_requested());
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+        assert_eq!(gate.pulse(&mut r,||panic!("terminal gate reopened")),Err(Error::Busy));
+        assert_eq!(r.writes.len(),2);
     }
     #[test]fn irq_gate_admission_state_is_monotonic(){
         let gate=IrqGate::new();
