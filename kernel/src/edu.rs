@@ -177,7 +177,7 @@ impl IrqGate {
         for _ in 0..3 {
             let target = match observed {
                 0 => 2,
-                1 | 4 => 3,
+                1 | 4 | 5 => 3,
                 _ => return false,
             };
             match self.state.compare_exchange(observed, target, Ordering::AcqRel, Ordering::Acquire) {
@@ -223,7 +223,11 @@ impl IrqGate {
         });
         // Linearize successful software completion against a racing revoke.
         // This is not a hardware drain witness and never reopens admission.
-        if guarded.denied || (result.is_ok() && self.state.compare_exchange(1, 4, Ordering::AcqRel, Ordering::Acquire).is_err()) {
+        let result = if guarded.denied { Err(Error::Readback) } else { result };
+        // Failure is terminal too; neither terminal state proves hardware drain.
+        let terminal = if result.is_ok() { 4 } else { 5 };
+        if self.state.compare_exchange(1, terminal, Ordering::AcqRel, Ordering::Acquire).is_err()
+            && result.is_ok() {
             Err(Error::Readback)
         } else {
             result
@@ -336,6 +340,20 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||false),Err(Error::Busy));
         assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
         assert!(r.writes.is_empty());
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),5);
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+    }
+
+    #[test]fn irq_gate_failed_ack_is_terminal_and_revocable(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:true};
+        assert_eq!(gate.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),5);
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+        assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
+        assert_eq!(r.writes.len(),2);
     }
 
     #[test]fn irq_gate_denies_write_after_revocation_during_status_read(){
