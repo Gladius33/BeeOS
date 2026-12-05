@@ -269,6 +269,36 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_concurrent_real_pulse_drains_after_revocation(){
+        use std::sync::Barrier;
+        let gate=IrqGate::new();
+        let entered=Barrier::new(2);
+        let release=Barrier::new(2);
+        std::thread::scope(|scope|{
+            let worker=scope.spawn(||{
+                let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+                let result=gate.pulse(&mut r,||{
+                    entered.wait();
+                    release.wait();
+                    true
+                });
+                (result,r.writes.len())
+            });
+            entered.wait();
+            let revoked_before_admission=gate.revoke();
+            let premature_quiescence=gate.revoked_software_quiescent();
+            release.wait();
+            let (result,writes)=worker.join().unwrap();
+            assert!(!revoked_before_admission);
+            assert!(!premature_quiescence);
+            assert!(result.is_err());
+            assert_eq!(writes,0);
+        });
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||panic!("revoked gate reopened")),Err(Error::Busy));
+    }
     #[test]fn irq_gate_revoked_quiescence_requires_both_conditions(){
         use core::sync::atomic::Ordering;
         let gate=IrqGate::new();
