@@ -171,19 +171,21 @@ impl IrqGate {
     // caller to retain quarantine and obtain independent completion evidence.
     pub(crate) fn revoke(&self) -> bool {
         use core::sync::atomic::Ordering;
-        match self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => true,
-            Err(1) => {
-                // Preserve a racing request without claiming hardware drain.
-                let _ = self.state.compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire);
-                false
+        // At most two failed transitions: admission and software completion.
+        // Retry if completion wins the race with revocation; never lose a request.
+        let mut observed = self.state.load(Ordering::Acquire);
+        for _ in 0..3 {
+            let target = match observed {
+                0 => 2,
+                1 | 4 => 3,
+                _ => return false,
+            };
+            match self.state.compare_exchange(observed, target, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return observed == 0,
+                Err(actual) => observed = actual,
             }
-            Err(4) => {
-                let _ = self.state.compare_exchange(4, 3, Ordering::AcqRel, Ordering::Acquire);
-                false
-            }
-            Err(_) => false,
         }
+        false
     }
     // A gate is deliberately single-use, even on failure. Re-admission
     // requires an independent monitor-controlled hardware teardown.
@@ -234,6 +236,21 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_concurrent_completion_never_loses_revocation(){
+        for _ in 0..64 {
+            let gate=IrqGate::new();
+            gate.state.store(1,core::sync::atomic::Ordering::Release);
+            std::thread::scope(|scope|{
+                scope.spawn(||{
+                    let _=gate.state.compare_exchange(1,4,
+                        core::sync::atomic::Ordering::AcqRel,
+                        core::sync::atomic::Ordering::Acquire);
+                });
+                assert!(!gate.revoke());
+            });
+            assert!(gate.revocation_requested());
+        }
+    }
     #[test]fn irq_gate_latches_revocation_even_if_authority_returns_true(){
         let gate=IrqGate::new();
         let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
