@@ -138,8 +138,10 @@ impl IrqProbe{
     pub(crate) const fn new()->Self{Self{attempted:false}}
     pub(crate) fn pulse(&mut self,r:&mut impl IrqRegisters,mut authorized:impl FnMut()->bool)->Result<(),Error>{
         if self.attempted{return Err(Error::Busy);}self.attempted=true;
+        // Reject absent authority before the first device access.
+        if !authorized(){return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
-        if !authorized()||r.read_irq(0x24)!=0{return Err(Error::Busy);}
+        if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         r.write_irq(0x60,1);
@@ -269,6 +271,17 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_initial_authority_denial_never_touches_registers(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self,_:usize)->u32{panic!("unauthorized read")}
+            fn write_irq(&mut self,_:usize,_:u32){panic!("unauthorized write")}
+        }
+        let gate=IrqGate::new();
+        assert_eq!(gate.pulse(&mut Forbidden,||false),Err(Error::Busy));
+        assert_eq!(gate.software_outcome(),Some(false));
+        assert_eq!(gate.pulse(&mut Forbidden,||true),Err(Error::Busy));
+    }
     #[test]fn irq_gate_revocation_before_admission_never_touches_registers(){
         struct Forbidden;
         impl IrqRegisters for Forbidden {
