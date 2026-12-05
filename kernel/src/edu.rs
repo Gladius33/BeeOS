@@ -144,10 +144,14 @@ impl IrqProbe{
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
+        // Status observation may overlap authority loss; recheck before raise.
+        if !authorized(){return Err(Error::Busy);}
         r.write_irq(0x60,1);
         if r.read_irq(0x24)!=1{return Err(Error::Readback);}
         // Do not acknowledge through an endpoint whose ownership has drifted.
         if r.read_irq(0)!=0x010000ed || !authorized() || r.read_irq(0x24)!=1{return Err(Error::Readback);}
+        // Recheck after the last status observation before acknowledgement.
+        if !authorized(){return Err(Error::Readback);}
         // This is a device status witness, not CPU interrupt delivery.
         r.write_irq(0x64,1);
         if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
@@ -667,6 +671,29 @@ mod tests{
             assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
         }
     }
+    #[test]fn irq_probe_rejects_authority_loss_during_prewrite_status_reads(){
+        use core::cell::Cell;
+        struct Drift<'a>{inner:IrqFake,reads:u32,fail_at:u32,authority:&'a Cell<bool>}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0x24{
+                    self.reads+=1;
+                    if self.reads==self.fail_at{self.authority.set(false);}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        for fail_at in [2,4]{
+            let authority=Cell::new(true);
+            let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,fail_at,authority:&authority};
+            let gate=IrqGate::new();
+            assert!(gate.pulse(&mut r,||authority.get()).is_err());
+            assert_eq!(r.inner.writes.len(),if fail_at==2{0}else{1});
+            assert_eq!(gate.software_outcome(),Some(false));
+            assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
+        }
+    }
     #[test]fn irq_probe_rejects_authority_loss_during_final_status_read(){
         use core::cell::Cell;
         struct Drift<'a>{inner:IrqFake,reads:u32,authority:&'a Cell<bool>}
@@ -689,13 +716,13 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
-        for fail_at in 1..=5{
+        for fail_at in 1..=7{
             let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
             let mut p=IrqProbe::new();
             let mut checks=0;
             assert!(p.pulse(&mut r,||{checks+=1;checks!=fail_at}).is_err());
             assert_eq!(checks,fail_at);
-            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2=>0,3=>1,_=>2}];
+            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2|3=>0,4|5=>1,_=>2}];
             assert_eq!(r.writes.as_slice(),expected);
             assert_eq!(p.pulse(&mut r,||panic!("consumed probe consulted authority")),Err(Error::Busy));
             assert_eq!(r.writes.as_slice(),expected);
