@@ -277,6 +277,26 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_revocation_during_reserved_read_blocks_followup_access(){
+        struct Racing<'a>{gate:&'a IrqGate,reads:usize}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                self.reads+=1;
+                assert_eq!(self.reads,1);
+                assert_eq!(o,0);
+                assert!(!self.gate.revoke());
+                assert!(!self.gate.revoked_software_quiescent());
+                0x010000ed
+            }
+            fn write_irq(&mut self,_:usize,_:u32){panic!("write after revoked read")}
+        }
+        let gate=IrqGate::new();
+        let mut r=Racing{gate:&gate,reads:0};
+        assert!(gate.pulse(&mut r,||true).is_err());
+        assert_eq!(r.reads,1);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+    }
     #[test]fn irq_gate_initial_authority_denial_never_touches_registers(){
         struct Forbidden;
         impl IrqRegisters for Forbidden {
