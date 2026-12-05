@@ -148,6 +148,7 @@ impl IrqProbe{
         // Status observation may overlap authority loss; recheck before raise.
         if !authorized(){return Err(Error::Busy);}
         r.write_irq(0x60,1);
+        if !authorized(){return Err(Error::Readback);}
         if r.read_irq(0x24)!=1{return Err(Error::Readback);}
         // Do not acknowledge through an endpoint whose ownership has drifted.
         if r.read_irq(0)!=0x010000ed || !authorized() || r.read_irq(0x24)!=1{return Err(Error::Readback);}
@@ -278,6 +279,22 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_probe_authority_lost_during_raise_denies_readback(){
+        use core::cell::Cell;
+        struct Drift<'a>(&'a Cell<bool>);
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert!(self.0.get(),"read after authority loss");
+                match o{0=>0x010000ed,0x24=>0,_=>panic!("unexpected register")}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert_eq!((o,v),(0x60,1));
+                assert!(self.0.replace(false));
+            }
+        }
+        let authority=Cell::new(true);
+        assert_eq!(IrqProbe::new().pulse(&mut Drift(&authority),||authority.get()),Err(Error::Readback));
+    }
     #[test]fn irq_probe_authority_lost_during_identity_read_denies_next_read(){
         use core::cell::Cell;
         struct Drift<'a>(&'a Cell<bool>);
@@ -752,13 +769,13 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
-        for fail_at in 1..=8{
+        for fail_at in 1..=9{
             let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
             let mut p=IrqProbe::new();
             let mut checks=0;
             assert!(p.pulse(&mut r,||{checks+=1;checks!=fail_at}).is_err());
             assert_eq!(checks,fail_at);
-            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2|3|4=>0,5|6=>1,_=>2}];
+            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2|3|4=>0,5|6|7=>1,_=>2}];
             assert_eq!(r.writes.as_slice(),expected);
             assert_eq!(p.pulse(&mut r,||panic!("consumed probe consulted authority")),Err(Error::Busy));
             assert_eq!(r.writes.as_slice(),expected);
