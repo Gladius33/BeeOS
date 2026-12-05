@@ -252,6 +252,11 @@ impl IrqGate {
     pub(crate) fn software_quiescent(&self) -> bool {
         matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 4 | 5 | 6)
     }
+    // Observe both conditions in one atomic snapshot. Never use separate
+    // observations as a hardware teardown or resource reuse certificate.
+    pub(crate) fn revoked_software_quiescent(&self) -> bool {
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 6)
+    }
     // A sticky request is not evidence that any in-flight MMIO has drained.
     pub(crate) fn revocation_requested(&self) -> bool {
         matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3 | 6)
@@ -264,6 +269,24 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_revoked_quiescence_requires_both_conditions(){
+        use core::sync::atomic::Ordering;
+        let gate=IrqGate::new();
+        for state in 0..=u8::MAX {
+            gate.state.store(state,Ordering::Release);
+            assert_eq!(gate.revoked_software_quiescent(),matches!(state,2|6));
+        }
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.revoked_software_quiescent());
+            assert!(!gate.revoke());
+            assert!(!gate.revoked_software_quiescent());
+            false
+        }),Err(Error::Busy));
+        assert!(gate.revoked_software_quiescent());
+        assert!(r.writes.is_empty());
+    }
     #[test]fn irq_gate_quiescence_never_implies_revoked_inflight_completion(){
         let gate=IrqGate::new();
         assert!(!gate.software_quiescent());
