@@ -269,6 +269,26 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_revocation_during_reserved_write_waits_for_software_return(){
+        struct Racing<'a>{gate:&'a IrqGate,inner:IrqFake}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,o:usize)->u32{self.inner.read_irq(o)}
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert_eq!(o,0x60);
+                assert!(!self.gate.revoke());
+                assert!(!self.gate.revoked_software_quiescent());
+                self.inner.write_irq(o,v);
+            }
+        }
+        let gate=IrqGate::new();
+        let mut r=Racing{gate:&gate,inner:IrqFake{status:0,writes:Vec::new(),stuck:false}};
+        assert!(gate.pulse(&mut r,||true).is_err());
+        assert_eq!(r.inner.writes,[(0x60,1)]);
+        assert_eq!(r.inner.status,1);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+        assert_eq!(gate.pulse(&mut r,||panic!("revoked admission")),Err(Error::Busy));
+    }
     #[test]fn irq_gate_concurrent_real_pulse_drains_after_revocation(){
         use std::sync::Barrier;
         let gate=IrqGate::new();
