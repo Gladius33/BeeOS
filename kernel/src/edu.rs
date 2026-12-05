@@ -233,6 +233,15 @@ impl IrqGate {
             result
         }
     }
+    // A single atomic snapshot for monitor diagnostics. Revoked or unknown
+    // states deliberately expose no completion claim; none proves hardware drain.
+    pub(crate) fn software_outcome(&self) -> Option<bool> {
+        match self.state.load(core::sync::atomic::Ordering::Acquire) {
+            4 => Some(true),
+            5 => Some(false),
+            _ => None,
+        }
+    }
     // A sticky request is not evidence that any in-flight MMIO has drained.
     pub(crate) fn revocation_requested(&self) -> bool {
         matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3)
@@ -245,6 +254,25 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_outcome_is_conservative_across_revocation(){
+        for allowed in [false,true] {
+            let gate=IrqGate::new();
+            let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+            assert_eq!(gate.software_outcome(),None);
+            let result=gate.pulse(&mut r,||{
+                assert_eq!(gate.software_outcome(),None);
+                allowed
+            });
+            assert_eq!(result.is_ok(),allowed);
+            assert_eq!(gate.software_outcome(),Some(allowed));
+            assert!(!gate.revoke());
+            assert_eq!(gate.software_outcome(),None);
+            assert!(gate.revocation_requested());
+        }
+        let gate=IrqGate::new();
+        assert!(gate.revoke());
+        assert_eq!(gate.software_outcome(),None);
+    }
     #[test]fn irq_gate_concurrent_completion_never_loses_revocation(){
         for _ in 0..64 {
             let gate=IrqGate::new();
