@@ -290,24 +290,26 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||panic!("revoked admission")),Err(Error::Busy));
     }
     #[test]fn irq_gate_concurrent_real_pulse_drains_after_revocation(){
-        use std::sync::Barrier;
+        use std::{sync::mpsc::sync_channel,time::Duration};
         let gate=IrqGate::new();
-        let entered=Barrier::new(2);
-        let release=Barrier::new(2);
+        let (entered_tx,entered_rx)=sync_channel(1);
+        let (release_tx,release_rx)=sync_channel(1);
+        let deadline=Duration::from_secs(5);
         std::thread::scope(|scope|{
-            let worker=scope.spawn(||{
+            let gate_ref=&gate;
+            let worker=scope.spawn(move ||{
                 let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
-                let result=gate.pulse(&mut r,||{
-                    entered.wait();
-                    release.wait();
+                let result=gate_ref.pulse(&mut r,||{
+                    entered_tx.try_send(()).expect("unexpected repeated authorization");
+                    release_rx.recv_timeout(deadline).expect("revocation rendezvous timed out");
                     true
                 });
                 (result,r.writes.len())
             });
-            entered.wait();
+            entered_rx.recv_timeout(deadline).expect("admission rendezvous timed out");
             let revoked_before_admission=gate.revoke();
             let premature_quiescence=gate.revoked_software_quiescent();
-            release.wait();
+            release_tx.try_send(()).expect("worker rendezvous unavailable");
             let (result,writes)=worker.join().unwrap();
             assert!(!revoked_before_admission);
             assert!(!premature_quiescence);
