@@ -200,7 +200,12 @@ impl IrqGate {
         struct Guarded<'a, R> { gate: &'a IrqGate, inner: &'a mut R, denied: bool }
         impl<R: IrqRegisters> IrqRegisters for Guarded<'_, R> {
             fn read_irq(&mut self, offset: usize) -> u32 {
-                self.inner.read_irq(offset)
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.read_irq(offset)
+                } else {
+                    self.denied = true;
+                    u32::MAX
+                }
             }
             fn write_irq(&mut self, offset: usize, value: u32) {
                 if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -354,6 +359,23 @@ mod tests{
         }
     }
 
+    #[test]fn irq_gate_stops_new_reads_after_revocation(){
+        struct Racing<'a>{gate:&'a IrqGate,reads:u32}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,_:usize)->u32{
+                self.reads+=1;
+                assert_eq!(self.reads,1);
+                assert!(!self.gate.revoke());
+                0x010000ed
+            }
+            fn write_irq(&mut self,_:usize,_:u32){panic!("revoked write")}
+        }
+        let gate=IrqGate::new();
+        let mut r=Racing{gate:&gate,reads:0};
+        assert!(gate.pulse(&mut r,||true).is_err());
+        assert_eq!(r.reads,1);
+        assert!(gate.revocation_requested());
+    }
     use super::*;
     struct Fake{id:u32,values:[u64;4],writes:Vec<(usize,u64)>,reads:u8,mode:u8}
     impl Fake{fn new()->Self{Self{id:0x010000ed,values:[0;4],writes:Vec::new(),reads:0,mode:0}}}
