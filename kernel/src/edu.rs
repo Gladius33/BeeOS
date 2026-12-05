@@ -177,7 +177,8 @@ impl IrqGate {
         for _ in 0..3 {
             let target = match observed {
                 0 => 2,
-                1 | 4 | 5 => 3,
+                1 => 3,
+                4 | 5 => 6,
                 _ => return false,
             };
             match self.state.compare_exchange(observed, target, Ordering::AcqRel, Ordering::Acquire) {
@@ -226,11 +227,14 @@ impl IrqGate {
         let result = if guarded.denied { Err(Error::Readback) } else { result };
         // Failure is terminal too; neither terminal state proves hardware drain.
         let terminal = if result.is_ok() { 4 } else { 5 };
-        if self.state.compare_exchange(1, terminal, Ordering::AcqRel, Ordering::Acquire).is_err()
-            && result.is_ok() {
-            Err(Error::Readback)
-        } else {
-            result
+        match self.state.compare_exchange(1, terminal, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => result,
+            Err(3) => {
+                // All software MMIO calls have returned; keep revocation sticky.
+                let _ = self.state.compare_exchange(3, 6, Ordering::AcqRel, Ordering::Acquire);
+                if result.is_ok() { Err(Error::Readback) } else { result }
+            }
+            Err(_) => Err(Error::Readback),
         }
     }
     // A single atomic snapshot for monitor diagnostics. Revoked or unknown
@@ -243,14 +247,14 @@ impl IrqGate {
         }
     }
     // True only when admission was closed before use or the software
-    // operation returned to its terminal state. Revocation after admission
-    // intentionally loses this evidence; never infer hardware drain.
+    // operation reached its terminal state, including revoked operations.
+    // State 6 is revoked and software-terminal; never infer hardware drain.
     pub(crate) fn software_quiescent(&self) -> bool {
-        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 4 | 5)
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 4 | 5 | 6)
     }
     // A sticky request is not evidence that any in-flight MMIO has drained.
     pub(crate) fn revocation_requested(&self) -> bool {
-        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3)
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3 | 6)
     }
     // A revocation request racing an admitted operation cannot prove drain.
     // Expose only the software admission state, never hardware completion.
@@ -270,7 +274,10 @@ mod tests{
             assert!(!gate.software_quiescent());
             false
         }),Err(Error::Busy));
-        assert!(!gate.software_quiescent());
+        assert!(gate.software_quiescent());
+        assert!(gate.revocation_requested());
+        assert_eq!(gate.software_outcome(),None);
+        assert_eq!(gate.pulse(&mut r,||panic!("revoked gate reopened")),Err(Error::Busy));
         let unused=IrqGate::new();
         assert!(unused.revoke());
         assert!(unused.software_quiescent());
@@ -279,7 +286,9 @@ mod tests{
             assert_eq!(g.pulse(&mut r,||allowed).is_ok(),allowed);
             assert!(g.software_quiescent());
             assert!(!g.revoke());
-            assert!(!g.software_quiescent());
+            assert!(g.software_quiescent());
+            assert!(g.revocation_requested());
+            assert_eq!(g.software_outcome(),None);
         }
     }
     #[test]fn irq_gate_outcome_is_conservative_across_revocation(){
