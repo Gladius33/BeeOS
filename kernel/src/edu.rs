@@ -269,6 +269,20 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_revocation_before_admission_never_touches_registers(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self,_:usize)->u32{panic!("revoked read")}
+            fn write_irq(&mut self,_:usize,_:u32){panic!("revoked write")}
+        }
+        let gate=IrqGate::new();
+        assert!(gate.revoke());
+        for _ in 0..8 {
+            assert_eq!(gate.pulse(&mut Forbidden,||panic!("revoked authorization")),Err(Error::Busy));
+            assert!(gate.revoked_software_quiescent());
+            assert_eq!(gate.software_outcome(),None);
+        }
+    }
     #[test]fn irq_gate_revocation_during_reserved_write_waits_for_software_return(){
         struct Racing<'a>{gate:&'a IrqGate,inner:IrqFake}
         impl IrqRegisters for Racing<'_>{
