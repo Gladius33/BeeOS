@@ -153,6 +153,8 @@ impl IrqProbe{
         if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
         // Reject a new pending interrupt observed during final ownership validation.
         if r.read_irq(0x24)!=0{return Err(Error::Readback);}
+        // A final status read can itself overlap ownership loss.
+        if !authorized(){return Err(Error::Readback);}
         Ok(())
     }
 }
@@ -665,8 +667,29 @@ mod tests{
             assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
         }
     }
+    #[test]fn irq_probe_rejects_authority_loss_during_final_status_read(){
+        use core::cell::Cell;
+        struct Drift<'a>{inner:IrqFake,reads:u32,authority:&'a Cell<bool>}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0x24{
+                    self.reads+=1;
+                    if self.reads==6{self.authority.set(false);}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        let authority=Cell::new(true);
+        let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,authority:&authority};
+        let gate=IrqGate::new();
+        assert_eq!(gate.pulse(&mut r,||authority.get()),Err(Error::Readback));
+        assert_eq!(r.inner.writes,[(0x60,1),(0x64,1)]);
+        assert_eq!(gate.software_outcome(),Some(false));
+        assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
+    }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
-        for fail_at in 1..=4{
+        for fail_at in 1..=5{
             let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
             let mut p=IrqProbe::new();
             let mut checks=0;
