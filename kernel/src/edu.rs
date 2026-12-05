@@ -242,6 +242,12 @@ impl IrqGate {
             _ => None,
         }
     }
+    // True only when admission was closed before use or the software
+    // operation returned to its terminal state. Revocation after admission
+    // intentionally loses this evidence; never infer hardware drain.
+    pub(crate) fn software_quiescent(&self) -> bool {
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 4 | 5)
+    }
     // A sticky request is not evidence that any in-flight MMIO has drained.
     pub(crate) fn revocation_requested(&self) -> bool {
         matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3)
@@ -254,6 +260,28 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_gate_quiescence_never_implies_revoked_inflight_completion(){
+        let gate=IrqGate::new();
+        assert!(!gate.software_quiescent());
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.software_quiescent());
+            assert!(!gate.revoke());
+            assert!(!gate.software_quiescent());
+            false
+        }),Err(Error::Busy));
+        assert!(!gate.software_quiescent());
+        let unused=IrqGate::new();
+        assert!(unused.revoke());
+        assert!(unused.software_quiescent());
+        for allowed in [false,true] {
+            let g=IrqGate::new();
+            assert_eq!(g.pulse(&mut r,||allowed).is_ok(),allowed);
+            assert!(g.software_quiescent());
+            assert!(!g.revoke());
+            assert!(!g.software_quiescent());
+        }
+    }
     #[test]fn irq_gate_outcome_is_conservative_across_revocation(){
         for allowed in [false,true] {
             let gate=IrqGate::new();
