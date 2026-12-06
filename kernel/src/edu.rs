@@ -284,15 +284,34 @@ impl IrqGate {
     // retain quarantine; even success requires independent hardware drain.
     pub(crate) fn wait_revoked_software(&self, budget: u32) -> Result<(), Error> {
         for _ in 0..budget {
-            if self.revoked_software_quiescent() { return Ok(()); }
-            if !self.revocation_requested() { return Err(Error::Busy); }
-            core::hint::spin_loop();
+            // Classify one acquire snapshot per budget unit. A concurrent
+            // terminal transition cannot split the two predicates.
+            match self.state.load(core::sync::atomic::Ordering::Acquire) {
+                2 | 6 => return Ok(()),
+                3 => core::hint::spin_loop(),
+                _ => return Err(Error::Busy),
+            }
         }
         Err(Error::Timeout)
     }
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_wait_classifies_every_atomic_state() {
+        use core::sync::atomic::Ordering;
+        let gate = IrqGate::new();
+        for state in 0u8..=u8::MAX {
+            gate.state.store(state, Ordering::Release);
+            let expected = match state {
+                2 | 6 => Ok(()),
+                3 => Err(Error::Timeout),
+                _ => Err(Error::Busy),
+            };
+            assert_eq!(gate.wait_revoked_software(1), expected);
+            assert_eq!(gate.wait_revoked_software(0), Err(Error::Timeout));
+        }
+    }
     #[test]
     fn irq_gate_bounded_wait_requires_revocation_and_software_return() {
         let gate = IrqGate::new();
