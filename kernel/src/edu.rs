@@ -280,9 +280,34 @@ impl IrqGate {
     pub(crate) fn admission_consumed(&self) -> bool {
         self.state.load(core::sync::atomic::Ordering::Acquire) != 0
     }
+    // Bounded software-only wait after closing admission. A timeout must
+    // retain quarantine; even success requires independent hardware drain.
+    pub(crate) fn wait_revoked_software(&self, budget: u32) -> Result<(), Error> {
+        for _ in 0..budget {
+            if self.revoked_software_quiescent() { return Ok(()); }
+            if !self.revocation_requested() { return Err(Error::Busy); }
+            core::hint::spin_loop();
+        }
+        Err(Error::Timeout)
+    }
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_bounded_wait_requires_revocation_and_software_return() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.wait_revoked_software(1), Err(Error::Busy));
+        assert_eq!(gate.wait_revoked_software(0), Err(Error::Timeout));
+        assert_eq!(gate.pulse(&mut IrqFake{status:0,writes:Vec::new(),stuck:false}, || {
+            assert!(!gate.revoke());
+            assert_eq!(gate.wait_revoked_software(3), Err(Error::Timeout));
+            false
+        }), Err(Error::Busy));
+        assert_eq!(gate.wait_revoked_software(1), Ok(()));
+        assert_eq!(gate.wait_revoked_software(0), Err(Error::Timeout));
+        assert_eq!(gate.software_outcome(), None);
+    }
+
     #[test]
     fn irq_gate_reentrant_admission_during_authorization_is_denied() {
         struct Forbidden;
