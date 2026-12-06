@@ -138,19 +138,675 @@ impl IrqProbe{
     pub(crate) const fn new()->Self{Self{attempted:false}}
     pub(crate) fn pulse(&mut self,r:&mut impl IrqRegisters,mut authorized:impl FnMut()->bool)->Result<(),Error>{
         if self.attempted{return Err(Error::Busy);}self.attempted=true;
+        // Reject absent authority before the first device access.
+        if !authorized(){return Err(Error::Busy);}
         if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
-        if !authorized()||r.read_irq(0x24)!=0{return Err(Error::Busy);}
-        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
+        if !authorized(){return Err(Error::Busy);}
+        if r.read_irq(0x24)!=0{return Err(Error::Busy);}
+        if !authorized(){return Err(Error::Busy);}
+        if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
+        if !authorized(){return Err(Error::Busy);}
+        if r.read_irq(0x24)!=0{return Err(Error::Busy);}
+        // Status observation may overlap authority loss; recheck before raise.
+        if !authorized(){return Err(Error::Busy);}
         r.write_irq(0x60,1);
+        if !authorized(){return Err(Error::Readback);}
         if r.read_irq(0x24)!=1{return Err(Error::Readback);}
+        if !authorized(){return Err(Error::Readback);}
+        // Do not acknowledge through an endpoint whose ownership has drifted.
+        if r.read_irq(0)!=0x010000ed || !authorized() || r.read_irq(0x24)!=1{return Err(Error::Readback);}
+        // Recheck after the last status observation before acknowledgement.
+        if !authorized(){return Err(Error::Readback);}
         // This is a device status witness, not CPU interrupt delivery.
         r.write_irq(0x64,1);
-        if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
+        if !authorized(){return Err(Error::Readback);}
+        if r.read_irq(0x24)!=0 || !authorized(){return Err(Error::Readback);}
+        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
+        // Reject a new pending interrupt observed during final ownership validation.
+        if r.read_irq(0x24)!=0{return Err(Error::Readback);}
+        // A final status read can itself overlap ownership loss.
+        if !authorized(){return Err(Error::Readback);}
         Ok(())
+    }
+}
+// Software-only exclusive gate for a single monitor-owned endpoint.
+// All competing callers must share this instance. This does not exclude
+// firmware, hardware or MMIO callers that bypass the gate.
+#[allow(dead_code)]
+pub(crate) struct IrqGate {
+    state: core::sync::atomic::AtomicU8,
+    quarantine_claimed: core::sync::atomic::AtomicBool,
+}
+#[allow(dead_code)]
+impl IrqGate {
+    pub(crate) const fn new() -> Self {
+        Self { state: core::sync::atomic::AtomicU8::new(0),
+            quarantine_claimed: core::sync::atomic::AtomicBool::new(false) }
+    }
+    // Close admission before a monitor starts hardware teardown. An already
+    // admitted operation is not drained by this method; false requires the
+    // caller to retain quarantine and obtain independent completion evidence.
+    pub(crate) fn revoke(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        // At most two failed transitions: admission and software completion.
+        // Retry if completion wins the race with revocation; never lose a request.
+        let mut observed = self.state.load(Ordering::Acquire);
+        for _ in 0..3 {
+            let target = match observed {
+                0 => 2,
+                1 => 3,
+                4 | 5 => 6,
+                _ => return false,
+            };
+            match self.state.compare_exchange(observed, target, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return observed == 0,
+                Err(actual) => observed = actual,
+            }
+        }
+        false
+    }
+    // A gate is deliberately single-use, even on failure. Re-admission
+    // requires an independent monitor-controlled hardware teardown.
+    pub(crate) fn pulse(&self, r: &mut impl IrqRegisters,
+        mut authorized: impl FnMut() -> bool) -> Result<(), Error> {
+        use core::sync::atomic::Ordering;
+        self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Busy)?;
+        // Reserve each write atomically against revocation. A reservation
+        // preceding revocation may still finish; teardown must wait for
+        // independent drain evidence. No new reservation follows revocation.
+        struct Guarded<'a, R> { gate: &'a IrqGate, inner: &'a mut R, denied: bool }
+        impl<R: IrqRegisters> IrqRegisters for Guarded<'_, R> {
+            fn read_irq(&mut self, offset: usize) -> u32 {
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.read_irq(offset)
+                } else {
+                    self.denied = true;
+                    u32::MAX
+                }
+            }
+            fn write_irq(&mut self, offset: usize, value: u32) {
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.write_irq(offset, value);
+                } else {
+                    self.denied = true;
+                }
+            }
+        }
+        let mut guarded = Guarded { gate: self, inner: r, denied: false };
+        let result = IrqProbe::new().pulse(&mut guarded, || {
+            self.state.load(Ordering::Acquire) == 1
+                && authorized()
+                && self.state.load(Ordering::Acquire) == 1
+        });
+        // Linearize successful software completion against a racing revoke.
+        // This is not a hardware drain witness and never reopens admission.
+        let result = if guarded.denied { Err(Error::Readback) } else { result };
+        // Failure is terminal too; neither terminal state proves hardware drain.
+        let terminal = if result.is_ok() { 4 } else { 5 };
+        match self.state.compare_exchange(1, terminal, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => result,
+            Err(3) => {
+                // All software MMIO calls have returned; keep revocation sticky.
+                let _ = self.state.compare_exchange(3, 6, Ordering::AcqRel, Ordering::Acquire);
+                if result.is_ok() { Err(Error::Readback) } else { result }
+            }
+            Err(_) => Err(Error::Readback),
+        }
+    }
+    // A single atomic snapshot for monitor diagnostics. Revoked or unknown
+    // states deliberately expose no completion claim; none proves hardware drain.
+    pub(crate) fn software_outcome(&self) -> Option<bool> {
+        match self.state.load(core::sync::atomic::Ordering::Acquire) {
+            4 => Some(true),
+            5 => Some(false),
+            _ => None,
+        }
+    }
+    // True only when admission was closed before use or the software
+    // operation reached its terminal state, including revoked operations.
+    // State 6 is revoked and software-terminal; never infer hardware drain.
+    pub(crate) fn software_quiescent(&self) -> bool {
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 4 | 5 | 6)
+    }
+    // Observe both conditions in one atomic snapshot. Never use separate
+    // observations as a hardware teardown or resource reuse certificate.
+    pub(crate) fn revoked_software_quiescent(&self) -> bool {
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 6)
+    }
+    // A sticky request is not evidence that any in-flight MMIO has drained.
+    pub(crate) fn revocation_requested(&self) -> bool {
+        matches!(self.state.load(core::sync::atomic::Ordering::Acquire), 2 | 3 | 6)
+    }
+    // A revocation request racing an admitted operation cannot prove drain.
+    // Expose only the software admission state, never hardware completion.
+    pub(crate) fn admission_consumed(&self) -> bool {
+        self.state.load(core::sync::atomic::Ordering::Acquire) != 0
+    }
+    // Close admission and wait for software return as one monitor operation.
+    // Success is deliberately not a hardware drain or reuse certificate.
+    pub(crate) fn revoke_and_wait_software(&self, budget: u32) -> Result<(), Error> {
+        self.revoke();
+        self.wait_revoked_software(budget)
+    }
+    // Monitor-side teardown must not run while an admitted MMIO call is active.
+    // The callback owns hardware quarantine and must independently prove drain.
+    // Its result is not a reusable admission token.
+    pub(crate) fn revoke_then_quarantine(
+        &self, budget: u32, quarantine: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.revoke_and_wait_software(budget)?;
+        // A failed or interrupted teardown is terminal: no second caller
+        // may repeat hardware writes without independent monitor recovery.
+        use core::sync::atomic::Ordering;
+        self.quarantine_claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Busy)?;
+        quarantine()
+    }
+    // Bounded software-only wait after closing admission. A timeout must
+    // retain quarantine; even success requires independent hardware drain.
+    pub(crate) fn wait_revoked_software(&self, budget: u32) -> Result<(), Error> {
+        for _ in 0..budget {
+            // Classify one acquire snapshot per budget unit. A concurrent
+            // terminal transition cannot split the two predicates.
+            match self.state.load(core::sync::atomic::Ordering::Acquire) {
+                2 | 6 => return Ok(()),
+                3 => core::hint::spin_loop(),
+                _ => return Err(Error::Busy),
+            }
+        }
+        Err(Error::Timeout)
     }
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_quarantine_claim_is_terminal_even_on_failure() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.revoke_then_quarantine(1, || {
+            assert_eq!(gate.revoke_then_quarantine(1, || panic!("nested teardown")), Err(Error::Busy));
+            Err(Error::Readback)
+        }), Err(Error::Readback));
+        assert_eq!(gate.revoke_then_quarantine(1, || panic!("repeated teardown")), Err(Error::Busy));
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+    }
+    #[test]
+    fn irq_gate_quarantine_callback_requires_software_return() {
+        use core::sync::atomic::Ordering;
+        let gate = IrqGate::new();
+        gate.state.store(1, Ordering::Release);
+        assert_eq!(gate.revoke_then_quarantine(1, || panic!("active MMIO")), Err(Error::Timeout));
+        assert!(gate.revocation_requested());
+        gate.state.store(6, Ordering::Release);
+        assert_eq!(gate.revoke_then_quarantine(1, || Err(Error::Readback)), Err(Error::Readback));
+        assert_eq!(gate.software_outcome(), None);
+        assert_eq!(gate.revoke_then_quarantine(0, || panic!("zero budget")), Err(Error::Timeout));
+    }
+    #[test]
+    fn irq_probe_second_identity_authority_loss_is_busy_not_identity() {
+        use core::cell::Cell;
+        struct Drift<'a> { authority: &'a Cell<bool>, identities: u8 }
+        impl IrqRegisters for Drift<'_> {
+            fn read_irq(&mut self, offset: usize) -> u32 {
+                assert!(self.authority.get());
+                match offset {
+                    0 => {
+                        self.identities += 1;
+                        if self.identities == 2 { self.authority.set(false); }
+                        0x010000ed
+                    }
+                    0x24 => 0,
+                    _ => panic!("unexpected register"),
+                }
+            }
+            fn write_irq(&mut self, _: usize, _: u32) { panic!("unauthorized write"); }
+        }
+        let authority = Cell::new(true);
+        let mut r = Drift { authority: &authority, identities: 0 };
+        assert_eq!(IrqProbe::new().pulse(&mut r, || authority.get()), Err(Error::Busy));
+        assert_eq!(r.identities, 2);
+    }
+    #[test]
+    fn irq_gate_revoke_and_wait_closes_admission_even_on_timeout() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.revoke_and_wait_software(0), Err(Error::Timeout));
+        assert!(gate.revocation_requested());
+        assert!(gate.admission_consumed());
+        assert_eq!(gate.revoke_and_wait_software(1), Ok(()));
+        assert_eq!(gate.software_outcome(), None);
+    }
+
+    #[test]
+    fn irq_gate_wait_classifies_every_atomic_state() {
+        use core::sync::atomic::Ordering;
+        let gate = IrqGate::new();
+        for state in 0u8..=u8::MAX {
+            gate.state.store(state, Ordering::Release);
+            let expected = match state {
+                2 | 6 => Ok(()),
+                3 => Err(Error::Timeout),
+                _ => Err(Error::Busy),
+            };
+            assert_eq!(gate.wait_revoked_software(1), expected);
+            assert_eq!(gate.wait_revoked_software(0), Err(Error::Timeout));
+        }
+    }
+    #[test]
+    fn irq_gate_bounded_wait_requires_revocation_and_software_return() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.wait_revoked_software(1), Err(Error::Busy));
+        assert_eq!(gate.wait_revoked_software(0), Err(Error::Timeout));
+        assert_eq!(gate.pulse(&mut IrqFake{status:0,writes:Vec::new(),stuck:false}, || {
+            assert!(!gate.revoke());
+            assert_eq!(gate.wait_revoked_software(3), Err(Error::Timeout));
+            false
+        }), Err(Error::Busy));
+        assert_eq!(gate.wait_revoked_software(1), Ok(()));
+        assert_eq!(gate.wait_revoked_software(0), Err(Error::Timeout));
+        assert_eq!(gate.software_outcome(), None);
+    }
+
+    #[test]
+    fn irq_gate_reentrant_admission_during_authorization_is_denied() {
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self, _: usize) -> u32 { panic!("nested MMIO read") }
+            fn write_irq(&mut self, _: usize, _: u32) { panic!("nested MMIO write") }
+        }
+        let gate = IrqGate::new();
+        let mut calls = 0;
+        assert_eq!(gate.pulse(&mut Forbidden, || {
+            calls += 1;
+            assert_eq!(gate.pulse(&mut Forbidden, || panic!("nested authorization")), Err(Error::Busy));
+            assert!(!gate.revoke());
+            true
+        }), Err(Error::Busy));
+        assert_eq!(calls, 1);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+    }
+    #[test]fn irq_probe_status_reads_cannot_authorize_followup_identity(){
+        use core::cell::Cell;
+        struct Drift<'a>{authority:&'a Cell<bool>,status:u32,reads:usize,fail:usize}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert!(self.authority.get());
+                if o==0{return 0x010000ed;}
+                assert_eq!(o,0x24);
+                self.reads+=1;
+                if self.reads==self.fail{self.authority.set(false);}
+                self.status
+            }
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert!(self.authority.get());assert_eq!((o,v),(0x60,1));self.status=1;
+            }
+        }
+        for fail in [1,3]{
+            let authority=Cell::new(true);
+            let mut r=Drift{authority:&authority,status:0,reads:0,fail};
+            assert!(IrqProbe::new().pulse(&mut r,||authority.get()).is_err());
+            assert_eq!(r.reads,fail);
+        }
+    }
+    #[test]fn irq_probe_authority_lost_during_ack_denies_readback(){
+        use core::cell::Cell;
+        struct Drift<'a>{authority:&'a Cell<bool>,status:u32}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert!(self.authority.get(),"read after authority loss");
+                match o{0=>0x010000ed,0x24=>self.status,_=>panic!("unexpected register")}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert!(self.authority.get());
+                assert_eq!(v,1);
+                match o{0x60=>self.status=1,0x64=>{self.status=0;self.authority.set(false);},_=>panic!("unexpected register")}
+            }
+        }
+        let authority=Cell::new(true);
+        assert_eq!(IrqProbe::new().pulse(&mut Drift{authority:&authority,status:0},||authority.get()),Err(Error::Readback));
+    }
+    #[test]fn irq_probe_authority_lost_during_raise_denies_readback(){
+        use core::cell::Cell;
+        struct Drift<'a>(&'a Cell<bool>);
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert!(self.0.get(),"read after authority loss");
+                match o{0=>0x010000ed,0x24=>0,_=>panic!("unexpected register")}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert_eq!((o,v),(0x60,1));
+                assert!(self.0.replace(false));
+            }
+        }
+        let authority=Cell::new(true);
+        assert_eq!(IrqProbe::new().pulse(&mut Drift(&authority),||authority.get()),Err(Error::Readback));
+    }
+    #[test]fn irq_probe_authority_lost_during_identity_read_denies_next_read(){
+        use core::cell::Cell;
+        struct Drift<'a>(&'a Cell<bool>);
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert_eq!(o,0);
+                assert!(self.0.replace(false));
+                0x010000ed
+            }
+            fn write_irq(&mut self,_:usize,_:u32){panic!("unauthorized write")}
+        }
+        let authority=Cell::new(true);
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut Drift(&authority),||authority.get()),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_revocation_during_reserved_read_blocks_followup_access(){
+        struct Racing<'a>{gate:&'a IrqGate,reads:usize}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                self.reads+=1;
+                assert_eq!(self.reads,1);
+                assert_eq!(o,0);
+                assert!(!self.gate.revoke());
+                assert!(!self.gate.revoked_software_quiescent());
+                0x010000ed
+            }
+            fn write_irq(&mut self,_:usize,_:u32){panic!("write after revoked read")}
+        }
+        let gate=IrqGate::new();
+        let mut r=Racing{gate:&gate,reads:0};
+        assert!(gate.pulse(&mut r,||true).is_err());
+        assert_eq!(r.reads,1);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+    }
+    #[test]fn irq_gate_initial_authority_denial_never_touches_registers(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self,_:usize)->u32{panic!("unauthorized read")}
+            fn write_irq(&mut self,_:usize,_:u32){panic!("unauthorized write")}
+        }
+        let gate=IrqGate::new();
+        assert_eq!(gate.pulse(&mut Forbidden,||false),Err(Error::Busy));
+        assert_eq!(gate.software_outcome(),Some(false));
+        assert_eq!(gate.pulse(&mut Forbidden,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_revocation_before_admission_never_touches_registers(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self,_:usize)->u32{panic!("revoked read")}
+            fn write_irq(&mut self,_:usize,_:u32){panic!("revoked write")}
+        }
+        let gate=IrqGate::new();
+        assert!(gate.revoke());
+        for _ in 0..8 {
+            assert_eq!(gate.pulse(&mut Forbidden,||panic!("revoked authorization")),Err(Error::Busy));
+            assert!(gate.revoked_software_quiescent());
+            assert_eq!(gate.software_outcome(),None);
+        }
+    }
+    #[test]fn irq_gate_revocation_during_reserved_write_waits_for_software_return(){
+        struct Racing<'a>{gate:&'a IrqGate,inner:IrqFake}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,o:usize)->u32{self.inner.read_irq(o)}
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert_eq!(o,0x60);
+                assert!(!self.gate.revoke());
+                assert!(!self.gate.revoked_software_quiescent());
+                self.inner.write_irq(o,v);
+            }
+        }
+        let gate=IrqGate::new();
+        let mut r=Racing{gate:&gate,inner:IrqFake{status:0,writes:Vec::new(),stuck:false}};
+        assert!(gate.pulse(&mut r,||true).is_err());
+        assert_eq!(r.inner.writes,[(0x60,1)]);
+        assert_eq!(r.inner.status,1);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+        assert_eq!(gate.pulse(&mut r,||panic!("revoked admission")),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_concurrent_real_pulse_drains_after_revocation(){
+        use std::{sync::mpsc::sync_channel,time::Duration};
+        let gate=IrqGate::new();
+        let (entered_tx,entered_rx)=sync_channel(1);
+        let (release_tx,release_rx)=sync_channel(1);
+        let deadline=Duration::from_secs(5);
+        std::thread::scope(|scope|{
+            let gate_ref=&gate;
+            let worker=scope.spawn(move ||{
+                let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+                let result=gate_ref.pulse(&mut r,||{
+                    entered_tx.try_send(()).expect("unexpected repeated authorization");
+                    release_rx.recv_timeout(deadline).expect("revocation rendezvous timed out");
+                    true
+                });
+                (result,r.writes.len())
+            });
+            entered_rx.recv_timeout(deadline).expect("admission rendezvous timed out");
+            let revoked_before_admission=gate.revoke();
+            let premature_quiescence=gate.revoked_software_quiescent();
+            release_tx.try_send(()).expect("worker rendezvous unavailable");
+            let (result,writes)=worker.join().unwrap();
+            assert!(!revoked_before_admission);
+            assert!(!premature_quiescence);
+            assert!(result.is_err());
+            assert_eq!(writes,0);
+        });
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||panic!("revoked gate reopened")),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_revoked_quiescence_requires_both_conditions(){
+        use core::sync::atomic::Ordering;
+        let gate=IrqGate::new();
+        for state in 0..=u8::MAX {
+            gate.state.store(state,Ordering::Release);
+            assert_eq!(gate.revoked_software_quiescent(),matches!(state,2|6));
+        }
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.revoked_software_quiescent());
+            assert!(!gate.revoke());
+            assert!(!gate.revoked_software_quiescent());
+            false
+        }),Err(Error::Busy));
+        assert!(gate.revoked_software_quiescent());
+        assert!(r.writes.is_empty());
+    }
+    #[test]fn irq_gate_quiescence_never_implies_revoked_inflight_completion(){
+        let gate=IrqGate::new();
+        assert!(!gate.software_quiescent());
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.software_quiescent());
+            assert!(!gate.revoke());
+            assert!(!gate.software_quiescent());
+            false
+        }),Err(Error::Busy));
+        assert!(gate.software_quiescent());
+        assert!(gate.revocation_requested());
+        assert_eq!(gate.software_outcome(),None);
+        assert_eq!(gate.pulse(&mut r,||panic!("revoked gate reopened")),Err(Error::Busy));
+        let unused=IrqGate::new();
+        assert!(unused.revoke());
+        assert!(unused.software_quiescent());
+        for allowed in [false,true] {
+            let g=IrqGate::new();
+            assert_eq!(g.pulse(&mut r,||allowed).is_ok(),allowed);
+            assert!(g.software_quiescent());
+            assert!(!g.revoke());
+            assert!(g.software_quiescent());
+            assert!(g.revocation_requested());
+            assert_eq!(g.software_outcome(),None);
+        }
+    }
+    #[test]fn irq_gate_outcome_is_conservative_across_revocation(){
+        for allowed in [false,true] {
+            let gate=IrqGate::new();
+            let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+            assert_eq!(gate.software_outcome(),None);
+            let result=gate.pulse(&mut r,||{
+                assert_eq!(gate.software_outcome(),None);
+                allowed
+            });
+            assert_eq!(result.is_ok(),allowed);
+            assert_eq!(gate.software_outcome(),Some(allowed));
+            assert!(!gate.revoke());
+            assert_eq!(gate.software_outcome(),None);
+            assert!(gate.revocation_requested());
+        }
+        let gate=IrqGate::new();
+        assert!(gate.revoke());
+        assert_eq!(gate.software_outcome(),None);
+    }
+    #[test]fn irq_gate_concurrent_completion_never_loses_revocation(){
+        for _ in 0..64 {
+            let gate=IrqGate::new();
+            gate.state.store(1,core::sync::atomic::Ordering::Release);
+            std::thread::scope(|scope|{
+                scope.spawn(||{
+                    let _=gate.state.compare_exchange(1,4,
+                        core::sync::atomic::Ordering::AcqRel,
+                        core::sync::atomic::Ordering::Acquire);
+                });
+                assert!(!gate.revoke());
+            });
+            assert!(gate.revocation_requested());
+        }
+    }
+    #[test]fn irq_gate_latches_revocation_even_if_authority_returns_true(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert!(!gate.revocation_requested());
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.revoke());
+            assert!(gate.revocation_requested());
+            true
+        }),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+        assert!(gate.revocation_requested());
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+    }
+    #[test]fn irq_gate_success_is_terminal_but_not_hardware_drain(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||true),Ok(()));
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),4);
+        assert!(!gate.revocation_requested());
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+        assert_eq!(gate.pulse(&mut r,||panic!("terminal gate reopened")),Err(Error::Busy));
+        assert_eq!(r.writes.len(),2);
+    }
+    #[test]fn irq_gate_admission_state_is_monotonic(){
+        let gate=IrqGate::new();
+        assert!(!gate.admission_consumed());
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(gate.admission_consumed());
+            true
+        }),Ok(()));
+        assert!(gate.admission_consumed());
+        assert!(!gate.revoke());
+        assert!(gate.admission_consumed());
+        let revoked=IrqGate::new();
+        assert!(revoked.revoke());
+        assert!(revoked.admission_consumed());
+    }
+    #[test]fn irq_gate_revocation_before_admission_denies_all_access(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self, _:usize)->u32 { panic!("revoked gate read") }
+            fn write_irq(&mut self, _:usize, _:u32) { panic!("revoked gate write") }
+        }
+        let gate=IrqGate::new();
+        assert!(gate.revoke());
+        assert!(!gate.revoke());
+        assert_eq!(gate.pulse(&mut Forbidden, ||panic!("revoked authority")),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_revocation_during_admission_cannot_claim_drain(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert!(!gate.revoke());
+            false
+        }),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+        assert!(!gate.revoke());
+        assert_eq!(gate.pulse(&mut r,||panic!("reopened")),Err(Error::Busy));
+    }
+    #[test]fn irq_gate_denies_reentrant_and_later_callers(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        let mut other=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||{
+            assert_eq!(gate.pulse(&mut other,||panic!("competing authority")),Err(Error::Busy));
+            true
+        }),Ok(()));
+        assert!(other.writes.is_empty());
+        assert_eq!(gate.pulse(&mut other,||true),Err(Error::Busy));
+        assert!(other.writes.is_empty());
+    }
+    #[test]fn irq_gate_failure_never_reopens_admission(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        assert_eq!(gate.pulse(&mut r,||false),Err(Error::Busy));
+        assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),5);
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+    }
+
+    #[test]fn irq_gate_failed_ack_is_terminal_and_revocable(){
+        let gate=IrqGate::new();
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:true};
+        assert_eq!(gate.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),5);
+        assert!(!gate.revoke());
+        assert!(gate.revocation_requested());
+        assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
+        assert_eq!(r.writes.len(),2);
+    }
+
+    #[test]fn irq_gate_denies_write_after_revocation_during_status_read(){
+        struct Racing<'a>{gate:&'a IrqGate,inner:IrqFake,reads:u32,revoke_at:u32}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0x24{
+                    self.reads+=1;
+                    if self.reads==self.revoke_at{assert!(!self.gate.revoke());}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        for (revoke_at,expected) in [(2,0),(4,1)]{
+            let gate=IrqGate::new();
+            let mut r=Racing{gate:&gate,inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,revoke_at};
+            assert!(gate.pulse(&mut r,||true).is_err());
+            assert_eq!(r.inner.writes.len(),expected);
+            assert!(gate.revocation_requested());
+        }
+    }
+
+    #[test]fn irq_gate_stops_new_reads_after_revocation(){
+        struct Racing<'a>{gate:&'a IrqGate,reads:u32}
+        impl IrqRegisters for Racing<'_>{
+            fn read_irq(&mut self,_:usize)->u32{
+                self.reads+=1;
+                assert_eq!(self.reads,1);
+                assert!(!self.gate.revoke());
+                0x010000ed
+            }
+            fn write_irq(&mut self,_:usize,_:u32){panic!("revoked write")}
+        }
+        let gate=IrqGate::new();
+        let mut r=Racing{gate:&gate,reads:0};
+        assert!(gate.pulse(&mut r,||true).is_err());
+        assert_eq!(r.reads,1);
+        assert!(gate.revocation_requested());
+    }
     use super::*;
     struct Fake{id:u32,values:[u64;4],writes:Vec<(usize,u64)>,reads:u8,mode:u8}
     impl Fake{fn new()->Self{Self{id:0x010000ed,values:[0;4],writes:Vec::new(),reads:0,mode:0}}}
@@ -188,6 +844,172 @@ mod tests{
         assert!(p.pulse(&mut r,||{n+=1;n==1}).is_err());assert!(r.writes.is_empty());
         let mut p=IrqProbe::new();assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_does_not_ack_after_authority_loss(){
+        let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+        let mut p=IrqProbe::new();
+        // Revoke on the first authorization observation after the raise,
+        // independently of the number of pre-raise checks.
+        let raised=core::cell::Cell::new(false);
+        struct RaiseWitness<'a>{inner:&'a mut IrqFake,raised:&'a core::cell::Cell<bool>}
+        impl IrqRegisters for RaiseWitness<'_>{
+            fn read_irq(&mut self,o:usize)->u32{self.inner.read_irq(o)}
+            fn write_irq(&mut self,o:usize,v:u32){
+                self.inner.write_irq(o,v);
+                if o==0x60{self.raised.set(true);}
+            }
+        }
+        assert_eq!(p.pulse(&mut RaiseWitness{inner:&mut r,raised:&raised},||!raised.get()),Err(Error::Readback));
+        assert!(raised.get());
+        assert_eq!(r.writes,[(0x60,1)]);
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_status_drift_before_ack(){
+        struct Drift{reads:u32,writes:Vec<(usize,u32)>}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;match self.reads{1|2=>0,3=>1,_=>3}},_=>panic!()}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
+        }
+        let mut r=Drift{reads:0,writes:Vec::new()};
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(r.writes,[(0x60,1)]);
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_status_drift_before_raise(){
+        struct Drift{reads:u32,writes:Vec<(usize,u32)>}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;if self.reads==1{0}else{2}},_=>panic!()}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
+        }
+        let mut r=Drift{reads:0,writes:Vec::new()};
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+        assert!(r.writes.is_empty());
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_pending_status_during_final_validation(){
+        struct Drift{reads:u32,writes:Vec<(usize,u32)>}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                match o{0=>0x010000ed,0x24=>{self.reads+=1;match self.reads{1|2|5=>0,3|4=>1,_=>2}},_=>panic!()}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.writes.push((o,v));}
+        }
+        let mut r=Drift{reads:0,writes:Vec::new()};
+        let mut p=IrqProbe::new();
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(r.writes,[(0x60,1),(0x64,1)]);
+        assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_identity_drift_at_each_checkpoint(){
+        struct Drift{inner:IrqFake,reads:u32,fail_at:u32}
+        impl IrqRegisters for Drift{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0{self.reads+=1;if self.reads==self.fail_at{return u32::MAX;}}
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        for fail_at in 1..=4{
+            let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,fail_at};
+            let mut p=IrqProbe::new();
+            assert!(p.pulse(&mut r,||true).is_err());
+            assert_eq!(r.inner.writes.len(),match fail_at{1|2=>0,3=>1,_=>2});
+            assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
+        }
+    }
+    #[test]fn irq_probe_rejects_authority_loss_during_prewrite_status_reads(){
+        use core::cell::Cell;
+        struct Drift<'a>{inner:IrqFake,reads:u32,fail_at:u32,authority:&'a Cell<bool>}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0x24{
+                    self.reads+=1;
+                    if self.reads==self.fail_at{self.authority.set(false);}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        for fail_at in [2,4]{
+            let authority=Cell::new(true);
+            let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,fail_at,authority:&authority};
+            let gate=IrqGate::new();
+            assert!(gate.pulse(&mut r,||authority.get()).is_err());
+            assert_eq!(r.inner.writes.len(),if fail_at==2{0}else{1});
+            assert_eq!(gate.software_outcome(),Some(false));
+            assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
+        }
+    }
+    #[test]fn irq_probe_rejects_authority_loss_during_final_status_read(){
+        use core::cell::Cell;
+        struct Drift<'a>{inner:IrqFake,reads:u32,authority:&'a Cell<bool>}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0x24{
+                    self.reads+=1;
+                    if self.reads==6{self.authority.set(false);}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        let authority=Cell::new(true);
+        let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,authority:&authority};
+        let gate=IrqGate::new();
+        assert_eq!(gate.pulse(&mut r,||authority.get()),Err(Error::Readback));
+        assert_eq!(r.inner.writes,[(0x60,1),(0x64,1)]);
+        assert_eq!(gate.software_outcome(),Some(false));
+        assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
+    }
+    #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
+        for fail_at in 1..=13{
+            let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+            let mut p=IrqProbe::new();
+            let mut checks=0;
+            assert!(p.pulse(&mut r,||{checks+=1;checks!=fail_at}).is_err());
+            assert_eq!(checks,fail_at);
+            let expected=&[(0x60,1),(0x64,1)][..match fail_at{1|2|3|4|5=>0,6|7|8|9=>1,_=>2}];
+            assert_eq!(r.writes.as_slice(),expected);
+            assert_eq!(p.pulse(&mut r,||panic!("consumed probe consulted authority")),Err(Error::Busy));
+            assert_eq!(r.writes.as_slice(),expected);
+        }
+    }
+    #[test]fn irq_probe_consumed_never_touches_registers_even_with_new_authority(){
+        struct Forbidden;
+        impl IrqRegisters for Forbidden{
+            fn read_irq(&mut self,_:usize)->u32{panic!("consumed probe read MMIO")}
+            fn write_irq(&mut self,_:usize,_:u32){panic!("consumed probe wrote MMIO")}
+        }
+        for allowed in [false,true]{
+            let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
+            let mut p=IrqProbe::new();
+            assert_eq!(p.pulse(&mut r,||allowed),if allowed{Ok(())}else{Err(Error::Busy)});
+            assert_eq!(p.pulse(&mut Forbidden,||panic!("consumed probe checked authority")),Err(Error::Busy));
+        }
+    }
+    #[test]fn irq_probe_rejects_all_unexpected_status_bits_after_raise(){
+        struct Unexpected{status:u32,writes:Vec<(usize,u32)>,extra:u32}
+        impl IrqRegisters for Unexpected{
+            fn read_irq(&mut self,o:usize)->u32{match o{0=>0x010000ed,0x24=>self.status,_=>panic!()}}
+            fn write_irq(&mut self,o:usize,v:u32){
+                self.writes.push((o,v));
+                assert_eq!(o,0x60);
+                self.status=v|self.extra;
+            }
+        }
+        for bit in 1..32{
+            let mut r=Unexpected{status:0,writes:Vec::new(),extra:1u32<<bit};
+            let mut p=IrqProbe::new();
+            assert_eq!(p.pulse(&mut r,||true),Err(Error::Readback));
+            assert_eq!(r.writes,[(0x60,1)]);
+            assert_eq!(p.pulse(&mut r,||panic!("consumed probe")),Err(Error::Busy));
+        }
     }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
     #[test]fn fixed_canaries_and_transfer_order(){
