@@ -144,7 +144,8 @@ impl IrqProbe{
         if !authorized(){return Err(Error::Busy);}
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         if !authorized(){return Err(Error::Busy);}
-        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Identity);}
+        if r.read_irq(0)!=0x010000ed{return Err(Error::Identity);}
+        if !authorized(){return Err(Error::Busy);}
         if r.read_irq(0x24)!=0{return Err(Error::Busy);}
         // Status observation may overlap authority loss; recheck before raise.
         if !authorized(){return Err(Error::Busy);}
@@ -297,6 +298,30 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_probe_second_identity_authority_loss_is_busy_not_identity() {
+        use core::cell::Cell;
+        struct Drift<'a> { authority: &'a Cell<bool>, identities: u8 }
+        impl IrqRegisters for Drift<'_> {
+            fn read_irq(&mut self, offset: usize) -> u32 {
+                assert!(self.authority.get());
+                match offset {
+                    0 => {
+                        self.identities += 1;
+                        if self.identities == 2 { self.authority.set(false); }
+                        0x010000ed
+                    }
+                    0x24 => 0,
+                    _ => panic!("unexpected register"),
+                }
+            }
+            fn write_irq(&mut self, _: usize, _: u32) { panic!("unauthorized write"); }
+        }
+        let authority = Cell::new(true);
+        let mut r = Drift { authority: &authority, identities: 0 };
+        assert_eq!(IrqProbe::new().pulse(&mut r, || authority.get()), Err(Error::Busy));
+        assert_eq!(r.identities, 2);
+    }
     #[test]
     fn irq_gate_wait_classifies_every_atomic_state() {
         use core::sync::atomic::Ordering;
