@@ -283,6 +283,25 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_reentrant_admission_during_authorization_is_denied() {
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self, _: usize) -> u32 { panic!("nested MMIO read") }
+            fn write_irq(&mut self, _: usize, _: u32) { panic!("nested MMIO write") }
+        }
+        let gate = IrqGate::new();
+        let mut calls = 0;
+        assert_eq!(gate.pulse(&mut Forbidden, || {
+            calls += 1;
+            assert_eq!(gate.pulse(&mut Forbidden, || panic!("nested authorization")), Err(Error::Busy));
+            assert!(!gate.revoke());
+            true
+        }), Err(Error::Busy));
+        assert_eq!(calls, 1);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+    }
     #[test]fn irq_probe_status_reads_cannot_authorize_followup_identity(){
         use core::cell::Cell;
         struct Drift<'a>{authority:&'a Cell<bool>,status:u32,reads:usize,fail:usize}
