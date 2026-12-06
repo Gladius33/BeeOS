@@ -334,6 +334,8 @@ impl MsiArming{
         }
         // Only the upper halfword of the capability header is writable here.
         if !c.write16(o+2,cap.control|1){return Err(MsiStageError::Io);}
+        // A failed post-write witness does not prove that MSI is disabled.
+        // The caller must quarantine the endpoint before any reuse.
         if c.read(o)!=Some(header|(1<<16))||c.read(0)!=Some(identity)||
             c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
             c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
@@ -371,6 +373,25 @@ mod msi_stage_tests{
         assert_eq!(arm.arm(&mut drift, ID, cap, msg, || allowed.get()), Err(MsiStageError::State));
         assert_eq!(drift.headers, 3);
         assert!(!arm.armed());
+    }
+
+    #[test]
+    fn arming_failed_post_write_witness_consumes_attempt() {
+        let mut f = Fake::new(false);
+        let cap = MsiCapability::discover(&mut f, ID).unwrap();
+        cap.stage(&mut f, ID, msg(), || true).unwrap();
+        f.writes.clear();
+        let mut arm = MsiArming::new();
+        let mut checks = 0;
+        assert_eq!(arm.arm(&mut f, ID, cap, msg(), || {
+            checks += 1;
+            checks < 4
+        }), Err(MsiStageError::Readback));
+        assert!(!arm.armed());
+        assert_eq!(f.writes.len(), 1);
+        assert_ne!(f.r[0x40/4] & (1 << 16), 0);
+        assert_eq!(arm.arm(&mut f, ID, cap, msg(), || true), Err(MsiStageError::State));
+        assert_eq!(f.writes.len(), 1);
     }
 
     const ID:u32=0x11e81234;
