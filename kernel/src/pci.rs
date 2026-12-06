@@ -313,11 +313,13 @@ impl MsiCapability {
 // No live caller yet. A failed transition quarantines the owner.
 // Route admission and endpoint quiescence are independently verified.
 #[allow(dead_code)]
-pub(crate) struct MsiArming{attempted:bool,armed:bool}
+pub(crate) struct MsiArming{attempted:bool,armed:bool,write_may_have_enabled:bool}
 #[allow(dead_code)]
 impl MsiArming{
-    pub(crate) const fn new()->Self{Self{attempted:false,armed:false}}
+    pub(crate) const fn new()->Self{Self{attempted:false,armed:false,write_may_have_enabled:false}}
     pub(crate) fn armed(&self)->bool{self.armed}
+    // Sticky conservative witness: even a failed bus write may have taken effect.
+    pub(crate) fn requires_quarantine(&self)->bool{self.write_may_have_enabled}
     pub(crate) fn arm(&mut self,c:&mut impl MsiConfig,identity:u32,cap:MsiCapability,msg:RemapMsi,
         mut admitted_and_quiescent:impl FnMut()->bool)->Result<(),MsiStageError>{
         if self.attempted{return Err(MsiStageError::State);}self.attempted=true;
@@ -333,6 +335,7 @@ impl MsiArming{
             return Err(MsiStageError::State);
         }
         // Only the upper halfword of the capability header is writable here.
+        self.write_may_have_enabled = true;
         if !c.write16(o+2,cap.control|1){return Err(MsiStageError::Io);}
         // A failed post-write witness does not prove that MSI is disabled.
         // The caller must quarantine the endpoint before any reuse.
@@ -373,6 +376,7 @@ mod msi_stage_tests{
         assert_eq!(arm.arm(&mut drift, ID, cap, msg, || allowed.get()), Err(MsiStageError::State));
         assert_eq!(drift.headers, 3);
         assert!(!arm.armed());
+        assert!(!arm.requires_quarantine());
     }
 
     #[test]
@@ -389,6 +393,7 @@ mod msi_stage_tests{
         }), Err(MsiStageError::Readback));
         assert!(!arm.armed());
         assert_eq!(f.writes.len(), 1);
+        assert!(arm.requires_quarantine());
         assert_ne!(f.r[0x40/4] & (1 << 16), 0);
         assert_eq!(arm.arm(&mut f, ID, cap, msg(), || true), Err(MsiStageError::State));
         assert_eq!(f.writes.len(), 1);
