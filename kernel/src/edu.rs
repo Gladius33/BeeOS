@@ -287,6 +287,15 @@ impl IrqGate {
         self.revoke();
         self.wait_revoked_software(budget)
     }
+    // Monitor-side teardown must not run while an admitted MMIO call is active.
+    // The callback owns hardware quarantine and must independently prove drain.
+    // Its result is not a reusable admission token.
+    pub(crate) fn revoke_then_quarantine(
+        &self, budget: u32, quarantine: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.revoke_and_wait_software(budget)?;
+        quarantine()
+    }
     // Bounded software-only wait after closing admission. A timeout must
     // retain quarantine; even success requires independent hardware drain.
     pub(crate) fn wait_revoked_software(&self, budget: u32) -> Result<(), Error> {
@@ -304,6 +313,18 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_quarantine_callback_requires_software_return() {
+        use core::sync::atomic::Ordering;
+        let gate = IrqGate::new();
+        gate.state.store(1, Ordering::Release);
+        assert_eq!(gate.revoke_then_quarantine(1, || panic!("active MMIO")), Err(Error::Timeout));
+        assert!(gate.revocation_requested());
+        gate.state.store(6, Ordering::Release);
+        assert_eq!(gate.revoke_then_quarantine(1, || Err(Error::Readback)), Err(Error::Readback));
+        assert_eq!(gate.software_outcome(), None);
+        assert_eq!(gate.revoke_then_quarantine(0, || panic!("zero budget")), Err(Error::Timeout));
+    }
     #[test]
     fn irq_probe_second_identity_authority_loss_is_busy_not_identity() {
         use core::cell::Cell;
