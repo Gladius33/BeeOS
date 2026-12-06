@@ -986,6 +986,21 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         let Ok(route)=vtd_mapping::Irte::new(0x20,0x50,0,0x20,0x50,&[0])else{return false;};
         let Some(mut slot)=vtd_mapping::IrPublication::new(1,256)else{return false;};
         if slot.publish(route,&mut backend).is_err(){line(b"BEE:IR:PUBLICATION_REJECT");return false;}
+        // Revalidate the actual staged message after IEC completion, while
+        // both endpoints remain disabled. Never arm on configuration drift.
+        let staged=fixture_pci_scope(||{
+            let owned=||topology.verify_disabled(fixture_pci_read).is_ok();
+            let mut cfg=GuestIrPci{device:4};
+            let Ok(cap)=pci::MsiCapability::discover(&mut cfg,0x11e81234)else{return false;};
+            let Ok(msg)=pci::RemapMsi::new(1,256,1,0x20,0x20)else{return false;};
+            cap.verify_staged(&mut cfg,0x11e81234,msg,owned).is_ok()
+        });
+        if !staged {
+            // Attempt removal through the sole QI owner; never report success.
+            let _=slot.revoke(&mut backend);
+            line(b"BEE:MSI:POST_PUBLICATION_REJECT");
+            return false;
+        }
         line(b"BEE:IR:PUBLICATION_PASS");
         if slot.revoke(&mut backend).is_err(){line(b"BEE:IR:REVOCATION_REJECT");return false;}
         backend.nonce==133 && (0..512).all(|i|dual_read(table,i)==0)
