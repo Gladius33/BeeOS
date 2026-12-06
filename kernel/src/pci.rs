@@ -267,6 +267,22 @@ impl MsiCapability {
         }
         Err(MsiStageError::Capability)
     }
+    // Read-only witness for the staged route before live IRTE publication.
+    pub(crate) fn verify_staged(self,c:&mut impl MsiConfig,identity:u32,msg:RemapMsi,
+        mut owned:impl FnMut()->bool)->Result<(),MsiStageError>{
+        let (addr,data)=msg.words();
+        let o=self.offset;
+        let d=o+if self.wide{12}else{8};
+        if addr>>32!=0 || !owned() || Self::discover(c,identity)?!=self {
+            return Err(MsiStageError::State);
+        }
+        if c.read(o+4)!=Some(addr as u32) || (self.wide && c.read(o+8)!=Some(0)) ||
+            c.read(d).map(|v|v as u16)!=Some(data) ||
+            Self::discover(c,identity)?!=self || !owned(){
+            return Err(MsiStageError::Readback);
+        }
+        Ok(())
+    }
     pub(crate) fn stage(self,c:&mut impl MsiConfig,identity:u32,msg:RemapMsi,
         mut masked_and_owned:impl FnMut()->bool)->Result<(),MsiStageError>{
         if !masked_and_owned()||Self::discover(c,identity)?!=self{return Err(MsiStageError::State);}
@@ -352,6 +368,18 @@ mod msi_stage_tests{
             let mut a=MsiArming::new();assert_eq!(a.arm(&mut f,ID,c,msg(),||true),Ok(()));
             assert!(a.armed());assert_eq!(f.writes,[(0x42,16,u32::from(c.control|1))]);
             assert_eq!(a.arm(&mut f,ID,c,msg(),||true),Err(MsiStageError::State));
+        }
+    }
+    #[test]fn staged_witness_rejects_drift_without_writes(){
+        for wide in [false,true]{
+            let mut f=Fake::new(wide);let p=MsiCapability::discover(&mut f,ID).unwrap();
+            p.stage(&mut f,ID,msg(),||true).unwrap();f.writes.clear();
+            assert_eq!(p.verify_staged(&mut f,ID,msg(),||true),Ok(()));
+            let mut checks=0;
+            assert_eq!(p.verify_staged(&mut f,ID,msg(),||{checks+=1;checks==1}),Err(MsiStageError::Readback));
+            f.r[0x44/4]^=4;
+            assert_eq!(p.verify_staged(&mut f,ID,msg(),||true),Err(MsiStageError::Readback));
+            assert!(f.writes.is_empty());
         }
     }
     #[test]fn stage_both_layouts_never_enables_msi(){
