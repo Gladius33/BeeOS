@@ -399,6 +399,33 @@ mod msi_stage_tests{
         assert_eq!(f.writes.len(), 1);
     }
 
+    #[test]
+    fn arming_failed_bus_write_retains_exposure() {
+        struct AmbiguousWrite { inner: Fake }
+        impl MsiConfig for AmbiguousWrite {
+            fn read(&mut self, o: u8) -> Option<u32> { self.inner.read(o) }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, o: u8, v: u16) -> bool {
+                assert!(self.inner.write16(o, v));
+                false
+            }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            f.writes.clear();
+            let mut bus = AmbiguousWrite { inner: f };
+            let mut arm = MsiArming::new();
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::Io));
+            assert!(arm.requires_quarantine());
+            assert!(!arm.armed());
+            assert_ne!(bus.inner.r[0x40/4] & (1 << 16), 0);
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
+            assert_eq!(bus.inner.writes.len(), 1);
+        }
+    }
+
     const ID:u32=0x11e81234;
     struct Fake{r:[u32;64],writes:Vec<(u8,u8,u32)>,bad:bool,root_drift:bool,root_reads:u32}
     impl Fake{fn new(wide:bool)->Self{let mut r=[0;64];r[0]=ID;r[1]=1<<20;r[0x34/4]=0x40;
