@@ -175,11 +175,13 @@ impl IrqProbe{
 #[allow(dead_code)]
 pub(crate) struct IrqGate {
     state: core::sync::atomic::AtomicU8,
+    quarantine_claimed: core::sync::atomic::AtomicBool,
 }
 #[allow(dead_code)]
 impl IrqGate {
     pub(crate) const fn new() -> Self {
-        Self { state: core::sync::atomic::AtomicU8::new(0) }
+        Self { state: core::sync::atomic::AtomicU8::new(0),
+            quarantine_claimed: core::sync::atomic::AtomicBool::new(false) }
     }
     // Close admission before a monitor starts hardware teardown. An already
     // admitted operation is not drained by this method; false requires the
@@ -294,6 +296,11 @@ impl IrqGate {
         &self, budget: u32, quarantine: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.revoke_and_wait_software(budget)?;
+        // A failed or interrupted teardown is terminal: no second caller
+        // may repeat hardware writes without independent monitor recovery.
+        use core::sync::atomic::Ordering;
+        self.quarantine_claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Busy)?;
         quarantine()
     }
     // Bounded software-only wait after closing admission. A timeout must
@@ -313,6 +320,17 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_quarantine_claim_is_terminal_even_on_failure() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.revoke_then_quarantine(1, || {
+            assert_eq!(gate.revoke_then_quarantine(1, || panic!("nested teardown")), Err(Error::Busy));
+            Err(Error::Readback)
+        }), Err(Error::Readback));
+        assert_eq!(gate.revoke_then_quarantine(1, || panic!("repeated teardown")), Err(Error::Busy));
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+    }
     #[test]
     fn irq_gate_quarantine_callback_requires_software_return() {
         use core::sync::atomic::Ordering;
