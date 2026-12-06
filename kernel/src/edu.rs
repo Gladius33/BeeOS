@@ -281,6 +281,12 @@ impl IrqGate {
     pub(crate) fn admission_consumed(&self) -> bool {
         self.state.load(core::sync::atomic::Ordering::Acquire) != 0
     }
+    // Close admission and wait for software return as one monitor operation.
+    // Success is deliberately not a hardware drain or reuse certificate.
+    pub(crate) fn revoke_and_wait_software(&self, budget: u32) -> Result<(), Error> {
+        self.revoke();
+        self.wait_revoked_software(budget)
+    }
     // Bounded software-only wait after closing admission. A timeout must
     // retain quarantine; even success requires independent hardware drain.
     pub(crate) fn wait_revoked_software(&self, budget: u32) -> Result<(), Error> {
@@ -322,6 +328,16 @@ mod tests{
         assert_eq!(IrqProbe::new().pulse(&mut r, || authority.get()), Err(Error::Busy));
         assert_eq!(r.identities, 2);
     }
+    #[test]
+    fn irq_gate_revoke_and_wait_closes_admission_even_on_timeout() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.revoke_and_wait_software(0), Err(Error::Timeout));
+        assert!(gate.revocation_requested());
+        assert!(gate.admission_consumed());
+        assert_eq!(gate.revoke_and_wait_software(1), Ok(()));
+        assert_eq!(gate.software_outcome(), None);
+    }
+
     #[test]
     fn irq_gate_wait_classifies_every_atomic_state() {
         use core::sync::atomic::Ordering;
