@@ -156,7 +156,9 @@ impl IrqProbe{
         if !authorized(){return Err(Error::Readback);}
         // This is a device status witness, not CPU interrupt delivery.
         r.write_irq(0x64,1);
-        if r.read_irq(0x24)!=0 || r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
+        if !authorized(){return Err(Error::Readback);}
+        if r.read_irq(0x24)!=0 || !authorized(){return Err(Error::Readback);}
+        if r.read_irq(0)!=0x010000ed || !authorized(){return Err(Error::Readback);}
         // Reject a new pending interrupt observed during final ownership validation.
         if r.read_irq(0x24)!=0{return Err(Error::Readback);}
         // A final status read can itself overlap ownership loss.
@@ -279,6 +281,23 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn irq_probe_authority_lost_during_ack_denies_readback(){
+        use core::cell::Cell;
+        struct Drift<'a>{authority:&'a Cell<bool>,status:u32}
+        impl IrqRegisters for Drift<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                assert!(self.authority.get(),"read after authority loss");
+                match o{0=>0x010000ed,0x24=>self.status,_=>panic!("unexpected register")}
+            }
+            fn write_irq(&mut self,o:usize,v:u32){
+                assert!(self.authority.get());
+                assert_eq!(v,1);
+                match o{0x60=>self.status=1,0x64=>{self.status=0;self.authority.set(false);},_=>panic!("unexpected register")}
+            }
+        }
+        let authority=Cell::new(true);
+        assert_eq!(IrqProbe::new().pulse(&mut Drift{authority:&authority,status:0},||authority.get()),Err(Error::Readback));
+    }
     #[test]fn irq_probe_authority_lost_during_raise_denies_readback(){
         use core::cell::Cell;
         struct Drift<'a>(&'a Cell<bool>);
@@ -769,7 +788,7 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
-        for fail_at in 1..=9{
+        for fail_at in 1..=11{
             let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
             let mut p=IrqProbe::new();
             let mut checks=0;
