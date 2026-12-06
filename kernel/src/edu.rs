@@ -767,8 +767,20 @@ mod tests{
     }
     #[test]fn irq_probe_does_not_ack_after_authority_loss(){
         let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
-        let mut p=IrqProbe::new();let mut n=0;
-        assert_eq!(p.pulse(&mut r,||{n+=1;n<3}),Err(Error::Readback));
+        let mut p=IrqProbe::new();
+        // Revoke on the first authorization observation after the raise,
+        // independently of the number of pre-raise checks.
+        let raised=core::cell::Cell::new(false);
+        struct RaiseWitness<'a>{inner:&'a mut IrqFake,raised:&'a core::cell::Cell<bool>}
+        impl IrqRegisters for RaiseWitness<'_>{
+            fn read_irq(&mut self,o:usize)->u32{self.inner.read_irq(o)}
+            fn write_irq(&mut self,o:usize,v:u32){
+                self.inner.write_irq(o,v);
+                if o==0x60{self.raised.set(true);}
+            }
+        }
+        assert_eq!(p.pulse(&mut RaiseWitness{inner:&mut r,raised:&raised},||!raised.get()),Err(Error::Readback));
+        assert!(raised.get());
         assert_eq!(r.writes,[(0x60,1)]);
         assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
     }
