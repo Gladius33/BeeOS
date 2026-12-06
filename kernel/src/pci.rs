@@ -328,7 +328,8 @@ impl MsiArming{
             c.read(d).map(|v|v as u16)!=Some(data){return Err(MsiStageError::State);}
         let header=c.read(o).ok_or(MsiStageError::Io)?;
         if header>>16!=u32::from(cap.control)||header as u8!=5||
-            !admitted_and_quiescent()||c.read(0)!=Some(identity)||c.read(o)!=Some(header){
+            !admitted_and_quiescent()||c.read(0)!=Some(identity)||c.read(o)!=Some(header)||
+            !admitted_and_quiescent(){
             return Err(MsiStageError::State);
         }
         // Only the upper halfword of the capability header is writable here.
@@ -344,6 +345,34 @@ impl MsiArming{
 #[cfg(test)]
 mod msi_stage_tests{
     use super::*;
+    #[test]
+    fn arming_rejects_authority_loss_at_last_header_read() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, allowed: &'a Cell<bool>, headers: usize }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x40 {
+                    self.headers += 1;
+                    if self.headers == 3 { self.allowed.set(false); }
+                }
+                v
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unauthorized arm") }
+        }
+        let mut f = Fake::new(false);
+        let cap = MsiCapability::discover(&mut f, ID).unwrap();
+        let msg = RemapMsi::new(1,256,1,0x20,0x20).unwrap();
+        cap.stage(&mut f, ID, msg, || true).unwrap();
+        let allowed = Cell::new(true);
+        let mut drift = Drift { inner: f, allowed: &allowed, headers: 0 };
+        let mut arm = MsiArming::new();
+        assert_eq!(arm.arm(&mut drift, ID, cap, msg, || allowed.get()), Err(MsiStageError::State));
+        assert_eq!(drift.headers, 3);
+        assert!(!arm.armed());
+    }
+
     const ID:u32=0x11e81234;
     struct Fake{r:[u32;64],writes:Vec<(u8,u8,u32)>,bad:bool,root_drift:bool,root_reads:u32}
     impl Fake{fn new(wide:bool)->Self{let mut r=[0;64];r[0]=ID;r[1]=1<<20;r[0x34/4]=0x40;
