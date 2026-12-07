@@ -534,6 +534,24 @@ mod msi_stage_tests{
     }
 
     #[test]
+    fn containment_rejects_root_drift_before_write_and_retains_exposure() {
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            f.r[0x34/4] = 0;
+            assert_eq!(arm.disable_exposed(&mut f, ID, cap, || true),
+                Err(MsiStageError::State));
+            assert!(f.writes.is_empty());
+            assert_ne!(f.r[0x40/4] & (1 << 16), 0);
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
     fn arming_failed_bus_write_retains_exposure() {
         struct AmbiguousWrite { inner: Fake }
         impl MsiConfig for AmbiguousWrite {
