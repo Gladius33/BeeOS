@@ -385,6 +385,7 @@ impl MsiArming{
         // A failed post-write witness does not prove that MSI is disabled.
         // The caller must quarantine the endpoint before any reuse.
         if c.read(o)!=Some(header|(1<<16))||c.read(0)!=Some(identity)||
+            MsiCapability::discover_with_enable(c,identity,true)!=Ok(cap)||
             c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
             c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
             return Err(MsiStageError::Readback);
@@ -502,6 +503,32 @@ mod msi_stage_tests{
             assert_eq!(f.r[0x40/4] & (1 << 16), 0);
             assert_eq!(f.writes.len(), 1);
             assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn arming_rejects_root_drift_after_enable_and_retains_exposure() {
+        struct Drift { inner: Fake }
+        impl MsiConfig for Drift {
+            fn read(&mut self, o: u8) -> Option<u32> { self.inner.read(o) }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, o: u8, v: u16) -> bool {
+                assert!(self.inner.write16(o, v));
+                self.inner.r[0x34/4] = 0;
+                true
+            }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            f.writes.clear();
+            let mut bus = Drift { inner: f };
+            let mut arm = MsiArming::new();
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::Readback));
+            assert!(arm.requires_quarantine());
+            assert!(!arm.armed());
+            assert_eq!(bus.inner.writes.len(), 1);
         }
     }
 
