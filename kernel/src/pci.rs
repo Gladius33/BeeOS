@@ -228,6 +228,8 @@ impl MsiCapability {
     pub(crate) fn discover(c:&mut impl MsiConfig,identity:u32)->Result<Self,MsiStageError>{
         Self::discover_with_enable(c,identity,false)
     }
+    // Exact register offset for a separately authorized configuration adapter.
+    pub(crate) fn control_offset(&self)->u8 { self.offset + 2 }
     // Read-only capability walk for the exact expected enable state.
     pub(crate) fn discover_with_enable(c:&mut impl MsiConfig,identity:u32,enabled:bool)->Result<Self,MsiStageError>{
         if identity as u16==0 || identity as u16==0xffff || c.read(0)!=Some(identity){
