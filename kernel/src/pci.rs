@@ -442,6 +442,32 @@ mod msi_stage_tests{
     }
 
     #[test]
+    fn capability_walk_rejects_terminal_link_drift() {
+        struct LinkDrift { inner: Fake, reads: usize }
+        impl MsiConfig for LinkDrift {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let value = self.inner.read(o)?;
+                if o == 0x40 {
+                    self.reads += 1;
+                    if self.reads >= 2 { return Some(value ^ (0x80 << 8)); }
+                }
+                Some(value)
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unexpected write") }
+        }
+        for wide in [false, true] {
+            for enabled in [false, true] {
+                let mut inner = Fake::new(wide);
+                if enabled { inner.r[0x40/4] |= 1 << 16; }
+                let mut f = LinkDrift { inner, reads: 0 };
+                assert!(MsiCapability::discover_with_enable(&mut f, ID, enabled).is_err());
+                assert!(f.reads >= 2);
+            }
+        }
+    }
+
+    #[test]
     fn enabled_capability_walk_rejects_wrong_state_and_root() {
         for wide in [false,true] {
             let mut f=Fake::new(wide);
