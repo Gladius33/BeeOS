@@ -318,6 +318,30 @@ pub(crate) struct MsiArming{attempted:bool,armed:bool,write_may_have_enabled:boo
 impl MsiArming{
     pub(crate) const fn new()->Self{Self{attempted:false,armed:false,write_may_have_enabled:false}}
     pub(crate) fn armed(&self)->bool{self.armed}
+    // Disable only the exact previously staged capability. This is a
+    // containment witness, not a drain or resource reuse certificate.
+    pub(crate) fn disable_exposed(&self, c: &mut impl MsiConfig, identity: u32,
+        cap: MsiCapability, mut monitor_owned: impl FnMut() -> bool)
+        -> Result<(), MsiStageError> {
+        if !self.write_may_have_enabled || !monitor_owned() {
+            return Err(MsiStageError::State);
+        }
+        let o = cap.offset;
+        let header = c.read(o).ok_or(MsiStageError::Io)?;
+        if c.read(0) != Some(identity) || header as u8 != 5 ||
+            (header >> 16) as u16 & !1 != cap.control ||
+            c.read(o) != Some(header) || !monitor_owned() {
+            return Err(MsiStageError::State);
+        }
+        if header & (1 << 16) != 0 && !c.write16(o + 2, cap.control) {
+            return Err(MsiStageError::Io);
+        }
+        if c.read(o) != Some(header & !(1 << 16)) ||
+            c.read(0) != Some(identity) || !monitor_owned() {
+            return Err(MsiStageError::Readback);
+        }
+        Ok(())
+    }
     // Sticky conservative witness: even a failed bus write may have taken effect.
     pub(crate) fn requires_quarantine(&self)->bool{self.write_may_have_enabled}
     pub(crate) fn arm(&mut self,c:&mut impl MsiConfig,identity:u32,cap:MsiCapability,msg:RemapMsi,
@@ -404,6 +428,25 @@ mod msi_stage_tests{
         assert_ne!(f.r[0x40/4] & (1 << 16), 0);
         assert_eq!(arm.arm(&mut f, ID, cap, msg(), || true), Err(MsiStageError::State));
         assert_eq!(f.writes.len(), 1);
+    }
+
+    #[test]
+    fn exposed_msi_disable_requires_monitor_and_retains_exposure() {
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            assert_eq!(arm.disable_exposed(&mut f, ID, cap, || false),
+                Err(MsiStageError::State));
+            assert!(f.writes.is_empty());
+            arm.disable_exposed(&mut f, ID, cap, || true).unwrap();
+            assert_eq!(f.r[0x40/4] & (1 << 16), 0);
+            assert_eq!(f.writes.len(), 1);
+            assert!(arm.requires_quarantine());
+        }
     }
 
     #[test]
