@@ -347,6 +347,11 @@ impl MsiArming{
             c.read(o) != Some(header) || !monitor_owned() {
             return Err(MsiStageError::State);
         }
+        // The ownership callback may itself observe a concurrent transition.
+        // Recheck the exact target after it returns, then recheck authority.
+        if c.read(0) != Some(identity) || c.read(o) != Some(header) || !monitor_owned() {
+            return Err(MsiStageError::State);
+        }
         if header & (1 << 16) != 0 && !c.write16(o + 2, cap.control) {
             return Err(MsiStageError::Io);
         }
