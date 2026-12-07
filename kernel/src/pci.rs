@@ -342,6 +342,7 @@ impl MsiArming{
         let o = cap.offset;
         let header = c.read(o).ok_or(MsiStageError::Io)?;
         if c.read(0) != Some(identity) || header as u8 != 5 ||
+            MsiCapability::discover_with_enable(c, identity, header & (1 << 16) != 0) != Ok(cap) ||
             (header >> 16) as u16 & !1 != cap.control ||
             c.read(o) != Some(header) || !monitor_owned() {
             return Err(MsiStageError::State);
