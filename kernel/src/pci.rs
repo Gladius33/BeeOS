@@ -354,6 +354,12 @@ impl MsiArming{
             !monitor_owned() {
             return Err(MsiStageError::State);
         }
+        // The last authority observation may have changed the target itself.
+        // This is a conservative witness; the monitor must still serialize access.
+        if c.read(0) != Some(identity) || c.read(o) != Some(header) ||
+            MsiCapability::discover_with_enable(c, identity, header & (1 << 16) != 0) != Ok(cap) {
+            return Err(MsiStageError::State);
+        }
         if header & (1 << 16) != 0 && !c.write16(o + 2, cap.control) {
             return Err(MsiStageError::Io);
         }
