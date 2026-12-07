@@ -334,6 +334,13 @@ impl MsiArming{
             !admitted_and_quiescent(){
             return Err(MsiStageError::State);
         }
+        // Recheck the staged payload after the final identity/header reads.
+        // A changed message must never be enabled merely because its header
+        // is stable. This is a witness, not an atomic hardware exclusion.
+        if c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
+            return Err(MsiStageError::State);
+        }
         // Only the upper halfword of the capability header is writable here.
         self.write_may_have_enabled = true;
         if !c.write16(o+2,cap.control|1){return Err(MsiStageError::Io);}
@@ -389,7 +396,7 @@ mod msi_stage_tests{
         let mut checks = 0;
         assert_eq!(arm.arm(&mut f, ID, cap, msg(), || {
             checks += 1;
-            checks < 4
+            checks < 5
         }), Err(MsiStageError::Readback));
         assert!(!arm.armed());
         assert_eq!(f.writes.len(), 1);
@@ -423,6 +430,33 @@ mod msi_stage_tests{
             assert_ne!(bus.inner.r[0x40/4] & (1 << 16), 0);
             assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
             assert_eq!(bus.inner.writes.len(), 1);
+        }
+    }
+
+    #[test]
+    fn arming_rejects_payload_drift_before_enable() {
+        struct Drift { inner: Fake, headers: usize }
+        impl MsiConfig for Drift {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x40 {
+                    self.headers += 1;
+                    if self.headers == 3 { self.inner.r[0x44/4] ^= 4; }
+                }
+                v
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unexpected enable") }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut bus = Drift { inner: f, headers: 0 };
+            let mut arm = MsiArming::new();
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
+            assert!(!arm.requires_quarantine());
+            assert!(!arm.armed());
         }
     }
 
