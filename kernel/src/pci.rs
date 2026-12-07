@@ -238,7 +238,7 @@ impl MsiCapability {
             header==u32::MAX || (header>>16)&0x7f!=0{return Err(MsiStageError::State);}
         let cap_root=c.read(0x34).ok_or(MsiStageError::Io)?;
         let mut p=(cap_root&0xff) as u8;
-        let mut seen=[false;64];let mut used=[false;64];let mut found=None;
+        let mut seen=[false;64];let mut used=[false;64];let mut found=None;let mut selected_header=0u32;
         for _ in 0..48{
             if p==0{
                 if c.read(0)!=Some(identity) || c.read(4)!=Some(cmd){return Err(MsiStageError::Identity);}
@@ -246,7 +246,7 @@ impl MsiCapability {
                 let cap=found.ok_or(MsiStageError::Capability)?;
                 // Recheck the selected capability after walking the remaining list.
                 let final_header=c.read(cap.offset).ok_or(MsiStageError::Io)?;
-                if final_header as u8!=5 || (final_header>>16) as u16!=(cap.control|u16::from(enabled)){
+                if final_header!=selected_header || (final_header>>16) as u16!=(cap.control|u16::from(enabled)){
                     return Err(MsiStageError::State);
                 }
                 return Ok(cap);
@@ -269,6 +269,7 @@ impl MsiCapability {
                         return Err(MsiStageError::Capability);}
                     for i in index+1..index+count{used[i]=true;}
                     found=Some(Self{offset:p,wide,control:ctrl&!1});
+                    selected_header=h;
                 },
                 0x11=>return Err(MsiStageError::Capability), // MSI-X unsupported
                 _=>{}, // Other capabilities are not configured here.
