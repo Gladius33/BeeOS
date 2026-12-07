@@ -29,6 +29,11 @@ fn fixture_pci_read(address:u32)->u32{
 fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !(0x42..=0xfe).contains(&offset) ||
         offset&3!=2 || (expected^value)!=1 {return false;}
+    // CF8/CFC is a shared selector/data pair. Refuse interruptible callers.
+    let flags:u64;
+    unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
+    if flags&(1<<9)!=0{return false;}
+    fixture_pci_scope(||{
     let mut cfg=GuestIrPci{device:4};
     let Ok(cap)=pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,expected&1!=0)else{return false;};
     if cap.control_offset()!=offset{return false;}
@@ -41,7 +46,9 @@ fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
         asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
         asm!("out dx, ax",in("dx")0xcfeu16,in("ax")value,options(nostack,preserves_flags));
     }
-    fixture_pci_read(address)==((header&0xffff)|(u32::from(value)<<16))
+    fixture_pci_read(address)==((header&0xffff)|(u32::from(value)<<16)) &&
+        pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,false)==Ok(cap)
+    })
 }
 fn fixture_pci_write(address:u32,command:u16){
     unsafe{
