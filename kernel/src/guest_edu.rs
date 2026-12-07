@@ -37,6 +37,8 @@ fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
     let mut cfg=GuestIrPci{device:4};
     let Ok(cap)=pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,expected&1!=0)else{return false;};
     if cap.control_offset()!=offset{return false;}
+    // Containment must not operate on a bus-mastering endpoint in this fixture.
+    if fixture_pci_read(0x80002004)&4!=0{return false;}
     let Some(address)=pci_topology::address(pci_topology::Bdf{bus:0,device:4,function:0},offset-2)else{return false;};
     let header=fixture_pci_read(address);
     if header as u8!=5 || (header>>16) as u16!=expected{return false;}
