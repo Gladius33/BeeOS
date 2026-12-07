@@ -22,6 +22,27 @@ fn fixture_pci_read(address:u32)->u32{
     }
     value
 }
+// Exact upper-half configuration write for the terminal Q35 MSI fixture.
+// Keep the staging adapter unable to enable MSI. A future live owner must
+// establish IRTE/IEC authority before calling this separate primitive.
+#[allow(dead_code)]
+fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
+    if unsafe{bee_vtd_fixture()}!=2 || !(0x42..=0xfe).contains(&offset) ||
+        offset&3!=2 || (expected^value)!=1 {return false;}
+    let mut cfg=GuestIrPci{device:4};
+    let Ok(cap)=pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,expected&1!=0)else{return false;};
+    if cap.control_offset()!=offset{return false;}
+    let Some(address)=pci_topology::address(pci_topology::Bdf{bus:0,device:4,function:0},offset-2)else{return false;};
+    let header=fixture_pci_read(address);
+    if header as u8!=5 || (header>>16) as u16!=expected{return false;}
+    // No activation until the live IRTE owner is wired into this path.
+    if value&1!=0{return false;}
+    unsafe{
+        asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
+        asm!("out dx, ax",in("dx")0xcfeu16,in("ax")value,options(nostack,preserves_flags));
+    }
+    fixture_pci_read(address)==((header&0xffff)|(u32::from(value)<<16))
+}
 fn fixture_pci_write(address:u32,command:u16){
     unsafe{
         asm!("out dx, eax",in("dx")0xcf8u16,in("eax")address,options(nostack,preserves_flags));
