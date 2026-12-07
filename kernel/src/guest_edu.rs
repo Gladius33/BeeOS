@@ -49,7 +49,9 @@ fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
         asm!("out dx, ax",in("dx")0xcfeu16,in("ax")value,options(nostack,preserves_flags));
     }
     fixture_pci_read(address)==((header&0xffff)|(u32::from(value)<<16)) &&
-        pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,false)==Ok(cap)
+        pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,false)==Ok(cap) &&
+        fixture_pci_read(0x80002004)&4==0 &&
+        fixture_pci_read(address)==((header&0xffff)|(u32::from(value)<<16))
     })
 }
 fn fixture_pci_write(address:u32,command:u16){
