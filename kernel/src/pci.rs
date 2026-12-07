@@ -226,6 +226,10 @@ pub(crate) trait MsiConfig {
 #[allow(dead_code)]
 impl MsiCapability {
     pub(crate) fn discover(c:&mut impl MsiConfig,identity:u32)->Result<Self,MsiStageError>{
+        Self::discover_with_enable(c,identity,false)
+    }
+    // Read-only capability walk for the exact expected enable state.
+    pub(crate) fn discover_with_enable(c:&mut impl MsiConfig,identity:u32,enabled:bool)->Result<Self,MsiStageError>{
         if identity as u16==0 || identity as u16==0xffff || c.read(0)!=Some(identity){
             return Err(MsiStageError::Identity);}
         let cmd=c.read(4).ok_or(MsiStageError::Io)?;
@@ -253,12 +257,12 @@ impl MsiCapability {
                     let ctrl=(h>>16) as u16;
                     // Disabled, MME=0, no per-vector masking or extended
                     // message data, only standard 32/64-bit layouts.
-                    if ctrl&!0x008e!=0 || ((ctrl>>1)&7)>5{return Err(MsiStageError::State);}
+                    if (ctrl&1!=0)!=enabled || ctrl&!0x008f!=0 || ((ctrl>>1)&7)>5{return Err(MsiStageError::State);}
                     let wide=ctrl&0x80!=0;let count=if wide{4}else{3};
                     if index+count>64 || (index+1..index+count).any(|i|seen[i]||used[i]){
                         return Err(MsiStageError::Capability);}
                     for i in index+1..index+count{used[i]=true;}
-                    found=Some(Self{offset:p,wide,control:ctrl});
+                    found=Some(Self{offset:p,wide,control:ctrl&!1});
                 },
                 0x11=>return Err(MsiStageError::Capability), // MSI-X unsupported
                 _=>{}, // Other capabilities are not configured here.
@@ -428,6 +432,22 @@ mod msi_stage_tests{
         assert_ne!(f.r[0x40/4] & (1 << 16), 0);
         assert_eq!(arm.arm(&mut f, ID, cap, msg(), || true), Err(MsiStageError::State));
         assert_eq!(f.writes.len(), 1);
+    }
+
+    #[test]
+    fn enabled_capability_walk_rejects_wrong_state_and_root() {
+        for wide in [false,true] {
+            let mut f=Fake::new(wide);
+            let cap=MsiCapability::discover(&mut f,ID).unwrap();
+            cap.stage(&mut f,ID,msg(),||true).unwrap();
+            assert!(MsiCapability::discover_with_enable(&mut f,ID,true).is_err());
+            let mut arm=MsiArming::new();
+            arm.arm(&mut f,ID,cap,msg(),||true).unwrap();
+            assert_eq!(MsiCapability::discover_with_enable(&mut f,ID,true),Ok(cap));
+            assert!(MsiCapability::discover(&mut f,ID).is_err());
+            f.r[0x34/4]=0;
+            assert!(MsiCapability::discover_with_enable(&mut f,ID,true).is_err());
+        }
     }
 
     #[test]
