@@ -559,6 +559,39 @@ mod msi_stage_tests{
     }
 
     #[test]
+    fn containment_rejects_root_drift_during_second_authority_observation() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, detached: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                if o == 0x34 && self.detached.get() { return Some(0); }
+                self.inner.read(o)
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("detached capability write") }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            let detached = Cell::new(false);
+            let mut bus = Drift { inner: f, detached: &detached };
+            let mut checks = 0;
+            assert_eq!(arm.disable_exposed(&mut bus, ID, cap, || {
+                checks += 1;
+                if checks == 2 { detached.set(true); }
+                true
+            }), Err(MsiStageError::State));
+            assert_eq!(checks, 2);
+            assert!(bus.inner.writes.is_empty());
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
     fn arming_failed_bus_write_retains_exposure() {
         struct AmbiguousWrite { inner: Fake }
         impl MsiConfig for AmbiguousWrite {
