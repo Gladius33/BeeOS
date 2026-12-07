@@ -350,7 +350,8 @@ impl MsiArming{
             return Err(MsiStageError::Io);
         }
         if c.read(o) != Some(header & !(1 << 16)) ||
-            c.read(0) != Some(identity) || !monitor_owned() {
+            c.read(0) != Some(identity) ||
+            MsiCapability::discover(c, identity) != Ok(cap) || !monitor_owned() {
             return Err(MsiStageError::Readback);
         }
         Ok(())
