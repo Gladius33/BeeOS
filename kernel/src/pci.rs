@@ -349,7 +349,9 @@ impl MsiArming{
         }
         // The ownership callback may itself observe a concurrent transition.
         // Recheck the exact target after it returns, then recheck authority.
-        if c.read(0) != Some(identity) || c.read(o) != Some(header) || !monitor_owned() {
+        if c.read(0) != Some(identity) || c.read(o) != Some(header) ||
+            MsiCapability::discover_with_enable(c, identity, header & (1 << 16) != 0) != Ok(cap) ||
+            !monitor_owned() {
             return Err(MsiStageError::State);
         }
         if header & (1 << 16) != 0 && !c.write16(o + 2, cap.control) {
