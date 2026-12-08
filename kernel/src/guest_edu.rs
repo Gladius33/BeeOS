@@ -33,15 +33,6 @@ fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
     let flags:u64;
     unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
     if flags&(1<<9)!=0{return false;}
-    // Serialize this containment adapter against concurrent or reentrant callers.
-    // Other legacy PCI paths must join the same gate before SMP qualification.
-    static CONTAINMENT_BUSY:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
-    if CONTAINMENT_BUSY.compare_exchange(false,true,core::sync::atomic::Ordering::Acquire,core::sync::atomic::Ordering::Relaxed).is_err(){return false;}
-    struct ReleaseContainment;
-    impl Drop for ReleaseContainment{
-        fn drop(&mut self){CONTAINMENT_BUSY.store(false,core::sync::atomic::Ordering::Release);}
-    }
-    let _release=ReleaseContainment;
     fixture_pci_scope(||{
     let mut cfg=GuestIrPci{device:4};
     let Ok(cap)=pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,expected&1!=0)else{return false;};
@@ -61,7 +52,7 @@ fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
         pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,false)==Ok(cap) &&
         fixture_pci_read(0x80002004)&4==0 &&
         fixture_pci_read(address)==((header&0xffff)|(u32::from(value)<<16))
-    })
+    }).unwrap_or(false)
 }
 fn fixture_pci_write(address:u32,command:u16){
     unsafe{
@@ -69,12 +60,17 @@ fn fixture_pci_write(address:u32,command:u16){
         asm!("out dx, ax",in("dx")0xcfcu16,in("ax")command,options(nostack,preserves_flags));
     }
 }
-fn fixture_pci_scope<T>(op:impl FnOnce()->T)->T{
+fn fixture_pci_scope<T>(op:impl FnOnce()->T)->Option<T>{
+    static BUSY:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+    if BUSY.compare_exchange(false,true,core::sync::atomic::Ordering::Acquire,core::sync::atomic::Ordering::Relaxed).is_err(){return None;}
+    struct Release;
+    impl Drop for Release{fn drop(&mut self){BUSY.store(false,core::sync::atomic::Ordering::Release);}}
+    let _release=Release;
     let saved:u32;
     unsafe{asm!("in eax, dx",in("dx")0xcf8u16,out("eax")saved,options(nostack,preserves_flags));}
     let result=op();
     unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
-    result
+    Some(result)
 }
 fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(usize)->T)->Option<T>{
     if !matches!(unsafe{bee_vtd_fixture()},1|2) || !protections_ok() || base&4095!=0 ||
@@ -140,13 +136,13 @@ fn fixture_edu_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f
         });
         let stable=topology.verify_disabled(fixture_pci_read).is_ok();
         result==Some(true) && stable
-    })
+    }).unwrap_or(false)
 }
 fn fixture_edu_control(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->Option<FixtureEdu>{
     if unsafe{bee_vtd_fixture()}!=1 || !fixture_fault_empty(map,false){return None;}
     let i=topology.find(pci_topology::Bdf{bus:0,device:4,function:0})?;
     let node=topology.nodes[i]?;
-    let bar=fixture_pci_scope(||pci_topology::edu_bar(node,fixture_pci_read)).ok()?;
+    let bar=fixture_pci_scope(||pci_topology::edu_bar(node,fixture_pci_read))?.ok()?;
     if !map.excludes_usable(bar,0x100000){return None;}
     let source=core::ptr::addr_of_mut!(EDU_SOURCE).cast::<u64>();
     let destination=core::ptr::addr_of_mut!(EDU_DESTINATION).cast::<u64>();
@@ -204,7 +200,7 @@ static mut EDU_L1:vtd_root::Table=vtd_root::Table::zero();
 fn fixture_edu_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,f:&FixtureEdu)->bool{
     if unsafe{bee_vtd_fixture()}!=1 || !fixture_fault_empty(map,true) ||
         !fixture_canary_check(f,false) ||
-        !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
+        !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false){return false;}
     let pages=[core::ptr::addr_of_mut!(VTD_ROOT) as u64,
         core::ptr::addr_of_mut!(VTD_CONTEXT) as u64,
         core::ptr::addr_of_mut!(EDU_L3) as u64,
@@ -355,7 +351,7 @@ fn fixture_edu_rights(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
     let write=|p:u64,i:usize,v:u64|unsafe{core::ptr::write_volatile((p as *mut u64).add(i),v)};
     let invalidate=||fixture_mmio(map,vtd::LAB_BASE,4096,|va|
         vtd_root::invalidate_active_lab(&mut VtdMmio(va),pages[0],1_000_000).is_ok())==Some(true);
-    let stable=||fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) &&
+    let stable=||fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false) &&
         fixture_fault_empty(map,true);
     let flush=||unsafe{asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));};
     let publish=|previous:vtd_mapping::Plan,next:vtd_mapping::Plan|->bool{
@@ -470,7 +466,7 @@ fn fixture_dual_run(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
         });
         let stable=pci_topology::dual_edu_bars(topology,fixture_pci_read)==Ok(bars);
         transferred==Some(true) && stable
-    })
+    }).unwrap_or(false)
 }
 fn dual_pages()->[u64;4]{
     [core::ptr::addr_of_mut!(EDU_SOURCE) as u64,
@@ -498,7 +494,7 @@ fn dual_canaries(pages:[u64;4],mask:u8)->bool{
 }
 fn fixture_dual_controls(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,false){return false;}
-    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    let Some(Ok(bars))=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
     let pages=dual_pages();
     if !dual_pages_valid(map,pages) || bars.iter().any(|&b|!map.excludes_usable(b,0x100000)){return false;}
     let Ok(a)=edu::CanaryPair::new(pages[0],pages[1])else{return false;};
@@ -525,7 +521,7 @@ fn dual_deny_all_tables()->bool{
 }
 fn fixture_dual_denials(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,true) || !dual_deny_all_tables(){return false;}
-    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    let Some(Ok(bars))=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
     let pages=dual_pages();
     if !dual_pages_valid(map,pages) || !dual_canaries(pages,3){return false;}
     for d in 0..2{for i in 0..512{dual_write(pages[2*d+1],i,EDU_SENTINEL);}}
@@ -576,7 +572,7 @@ fn dual_translation_pages()->[u64;10]{
 fn dual_transition(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology,
     bars:[u64;2],plan:&vtd_mapping::DualPlan,from:u8,to:u8)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,true) ||
-        fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))!=Ok(bars){return false;}
+        fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))!=Some(Ok(bars)){return false;}
     let root=dual_translation_pages()[0];
     fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
         use vtd_root::Registers;
@@ -657,12 +653,12 @@ fn dual_overlapping_commands(map:&memory::MemoryMap<'_>,topology:&pci_topology::
         let off_a=pci_topology::disable_bus_master(a,fixture_pci_read,fixture_pci_write).is_ok();
         let off_b=pci_topology::disable_bus_master(b,fixture_pci_read,fixture_pci_write).is_ok();
         result && off_a && off_b && pci_topology::dual_edu_bars(topology,fixture_pci_read)==Ok(bars)
-    });
+    }).unwrap_or(false);
     success && plan.verify(3,dual_read) && fixture_fault_empty(map,true)
 }
 fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !dual_deny_all_tables() || !fixture_fault_empty(map,true){return false;}
-    let Ok(bars)=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
+    let Some(Ok(bars))=fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))else{return false;};
     let p=dual_pages();let pages=dual_translation_pages();
     let data=core::ptr::addr_of!(__data_start) as u64;
     let end=core::ptr::addr_of!(__bss_end) as u64;
@@ -751,7 +747,7 @@ fn fixture_dual_selective(map:&memory::MemoryMap<'_>,topology:&pci_topology::Top
     // devices (verified in the completed transfers) and BME clear.
     if !plan.verify(0,dual_read) || !dual_selected_canaries(p,states) ||
         !fixture_fault_empty(map,true) ||
-        fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))!=Ok(bars){return false;}
+        fixture_pci_scope(||pci_topology::dual_edu_bars(topology,fixture_pci_read))!=Some(Ok(bars)){return false;}
     if fixture_mmio(map,vtd::LAB_BASE,4096,|va|{
         use vtd_root::Registers;
         let mut r=VtdMmio(va);
@@ -826,7 +822,7 @@ fn dual_revoked_probe(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topolog
 static mut QI_LAB_QUEUE:vtd_root::Table=vtd_root::Table::zero();
 fn fixture_qi_activation(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
     if unsafe{bee_vtd_fixture()}!=2 || !fixture_fault_empty(map,true) ||
-        !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
+        !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false){return false;}
     let pages=dual_translation_pages();
     let queue=core::ptr::addr_of_mut!(QI_LAB_QUEUE) as u64;
     let data=core::ptr::addr_of!(__data_start) as u64;
@@ -852,7 +848,7 @@ fn fixture_qi_activation(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
             });false}
         }
     })==Some(true);
-    success && absent() && fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok())
+    success && absent() && fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false)
         && protections_ok()
 }
 
@@ -896,7 +892,7 @@ impl vtd_mapping::IrTableAccess for GuestIrTable<'_>{
                     if pci::MsiCapability::discover(&mut cfg,0x11e81234).is_err(){return false;}
                 }
                 true
-            })
+            }).unwrap_or(false)
     }
     fn read_entry(&mut self,slot:u16)->Option<(u64,u64)>{
         if slot!=1{return None;}Some((dual_read(self.table,2),dual_read(self.table,3)))
@@ -953,10 +949,10 @@ fn fixture_msi_stage(topology:&pci_topology::Topology)->bool{
         let Ok(msg)=pci::RemapMsi::new(1,256,1,0x20,0x20)else{return false;};
         if cap.stage(&mut c,0x11e81234,msg,owned).is_err(){return false;}
         pci::MsiCapability::discover(&mut c,0x11e81234)==Ok(cap) && owned()
-    })
+    }).unwrap_or(false)
 }
 fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topology)->bool{
-    if unsafe{bee_vtd_fixture()}!=2 || !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()){return false;}
+    if unsafe{bee_vtd_fixture()}!=2 || !fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false){return false;}
     let pages=dual_translation_pages();
     let queue=core::ptr::addr_of_mut!(QI_LAB_QUEUE) as u64;
     let status=core::ptr::addr_of_mut!(QI_LAB_STATUS) as u64;
@@ -995,7 +991,7 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
         }
         line(b"BEE:QI:COMPLETION_PASS");
         let absent=|| (0..512).all(|i|dual_read(table,i)==0 && dual_read(pages[1],i)==0) &&
-            fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok());
+            fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false);
         let mut activation=vtd_mapping::IrActivation::new();
         // Keep the original producer and its monotonic nonce across activation.
         // No endpoint is enabled and no IRTE is present.
@@ -1035,7 +1031,7 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
             let Ok(cap)=pci::MsiCapability::discover(&mut cfg,0x11e81234)else{return false;};
             let Ok(msg)=pci::RemapMsi::new(1,256,1,0x20,0x20)else{return false;};
             cap.verify_staged(&mut cfg,0x11e81234,msg,owned).is_ok()
-        });
+        }).unwrap_or(false);
         if !staged {
             // Attempt removal through the sole QI owner; never report success.
             let _=slot.revoke(&mut backend);
@@ -1048,5 +1044,5 @@ fn fixture_qi_completion(map:&memory::MemoryMap<'_>,topology:&pci_topology::Topo
     })==Some(true);
     ok && (0..512).all(|i|dual_read(pages[1],i)==0 && dual_read(table,i)==0) &&
         (1..512).all(|i|dual_read(status,i)==0) && dual_read(status,0)==133 &&
-        fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()) && protections_ok()
+        fixture_pci_scope(||topology.verify_disabled(fixture_pci_read).is_ok()).unwrap_or(false) && protections_ok()
 }
