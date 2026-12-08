@@ -971,13 +971,34 @@ mod tests{
             }
             fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
         }
-        for fail_at in 1..=4{
+        for fail_at in 1..=5{
             let mut r=Drift{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,fail_at};
             let mut p=IrqProbe::new();
             assert!(p.pulse(&mut r,||true).is_err());
             assert_eq!(r.inner.writes.len(),match fail_at{1|2=>0,3=>1,_=>2});
             assert_eq!(p.pulse(&mut r,||true),Err(Error::Busy));
         }
+    }
+    #[test]fn irq_gate_final_identity_read_revocation_cannot_report_success(){
+        struct Revoke<'a>{inner:IrqFake,reads:u32,gate:&'a IrqGate}
+        impl IrqRegisters for Revoke<'_>{
+            fn read_irq(&mut self,o:usize)->u32{
+                if o==0{
+                    self.reads+=1;
+                    if self.reads==5{self.gate.revoke();}
+                }
+                self.inner.read_irq(o)
+            }
+            fn write_irq(&mut self,o:usize,v:u32){self.inner.write_irq(o,v);}
+        }
+        let gate=IrqGate::new();
+        let mut r=Revoke{inner:IrqFake{status:0,writes:Vec::new(),stuck:false},reads:0,gate:&gate};
+        assert_eq!(gate.pulse(&mut r,||true),Err(Error::Readback));
+        assert_eq!(r.reads,5);
+        assert_eq!(r.inner.writes.len(),2);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(),None);
+        assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
     #[test]fn irq_probe_rejects_authority_loss_during_prewrite_status_reads(){
         use core::cell::Cell;
