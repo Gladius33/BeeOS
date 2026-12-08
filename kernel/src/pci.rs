@@ -368,6 +368,12 @@ impl MsiArming{
             MsiCapability::discover(c, identity) != Ok(cap) || !monitor_owned() {
             return Err(MsiStageError::Readback);
         }
+        // A final ownership observation can invalidate the readback witness.
+        if c.read(o) != Some(header & !(1 << 16)) ||
+            c.read(0) != Some(identity) ||
+            MsiCapability::discover(c, identity) != Ok(cap) {
+            return Err(MsiStageError::Readback);
+        }
         Ok(())
     }
     // Sticky conservative witness: even a failed bus write may have taken effect.
@@ -593,6 +599,39 @@ mod msi_stage_tests{
             }), Err(MsiStageError::State));
             assert_eq!(checks, 2);
             assert!(bus.inner.writes.is_empty());
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn containment_rejects_final_authority_readback_drift() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, detached: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                if o == 0x34 && self.detached.get() { return Some(0); }
+                self.inner.read(o)
+            }
+            fn write32(&mut self, o: u8, v: u32) -> bool { self.inner.write32(o, v) }
+            fn write16(&mut self, o: u8, v: u16) -> bool { self.inner.write16(o, v) }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            let detached = Cell::new(false);
+            let mut bus = Drift { inner: f, detached: &detached };
+            let mut checks = 0;
+            assert_eq!(arm.disable_exposed(&mut bus, ID, cap, || {
+                checks += 1;
+                if checks == 4 { detached.set(true); }
+                true
+            }), Err(MsiStageError::Readback));
+            assert_eq!(checks, 4);
+            assert_eq!(bus.inner.writes.len(), 1);
             assert!(arm.requires_quarantine());
         }
     }
