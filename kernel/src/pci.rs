@@ -245,7 +245,7 @@ impl MsiCapability {
             if p==0{
                 if c.read(0)!=Some(identity) || c.read(4)!=Some(cmd){return Err(MsiStageError::Identity);}
                 if c.read(12)!=Some(header) || c.read(0x34)!=Some(cap_root){return Err(MsiStageError::Capability);}
-                let cap=found.ok_or(MsiStageError::Capability)?;
+                let cap: Self=found.ok_or(MsiStageError::Capability)?;
                 // Recheck the selected capability after walking the remaining list.
                 let final_header=c.read(cap.offset).ok_or(MsiStageError::Io)?;
                 if final_header!=selected_header || (final_header>>16) as u16!=(cap.control|u16::from(enabled)){
