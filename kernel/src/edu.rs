@@ -169,6 +169,8 @@ impl IrqProbe{
         // Recheck identity after the final authority observation. This is
         // only a software witness, not exclusive hardware ownership.
         if r.read_irq(0)!=0x010000ed{return Err(Error::Readback);}
+        // A final identity read may itself revoke external authority.
+        if !authorized(){return Err(Error::Readback);}
         Ok(())
     }
 }
@@ -1044,8 +1046,34 @@ mod tests{
         assert_eq!(gate.software_outcome(),Some(false));
         assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
+    #[test]
+    fn irq_probe_final_identity_read_loses_external_authority() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: IrqFake, reads: u32, authority: &'a Cell<bool> }
+        impl IrqRegisters for Drift<'_> {
+            fn read_irq(&mut self, offset: usize) -> u32 {
+                if offset == 0 {
+                    self.reads += 1;
+                    if self.reads == 5 { self.authority.set(false); }
+                }
+                self.inner.read_irq(offset)
+            }
+            fn write_irq(&mut self, offset: usize, value: u32) {
+                self.inner.write_irq(offset, value);
+            }
+        }
+        let authority = Cell::new(true);
+        let mut r = Drift { inner: IrqFake { status: 0, writes: Vec::new(), stuck: false },
+            reads: 0, authority: &authority };
+        let gate = IrqGate::new();
+        assert_eq!(gate.pulse(&mut r, || authority.get()), Err(Error::Readback));
+        assert_eq!(r.reads, 5);
+        assert_eq!(r.inner.writes, [(0x60, 1), (0x64, 1)]);
+        assert_eq!(gate.software_outcome(), Some(false));
+        assert_eq!(gate.pulse(&mut r, || true), Err(Error::Busy));
+    }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
-        for fail_at in 1..=13{
+        for fail_at in 1..=14{
             let mut r=IrqFake{status:0,writes:Vec::new(),stuck:false};
             let mut p=IrqProbe::new();
             let mut checks=0;
