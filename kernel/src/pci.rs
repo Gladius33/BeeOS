@@ -399,6 +399,12 @@ impl MsiArming{
             c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
             return Err(MsiStageError::State);
         }
+        // Revalidate the complete staged target after the final admission callback.
+        // This is a conservative witness, not a substitute for monitor exclusion.
+        if c.read(0)!=Some(identity)||c.read(o)!=Some(header)||
+            MsiCapability::discover(c,identity)!=Ok(cap)||
+            c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data){return Err(MsiStageError::State);}
         // Only the upper halfword of the capability header is writable here.
         self.write_may_have_enabled = true;
         if !c.write16(o+2,cap.control|1){return Err(MsiStageError::Io);}
@@ -443,6 +449,37 @@ mod msi_stage_tests{
         assert_eq!(drift.headers, 3);
         assert!(!arm.armed());
         assert!(!arm.requires_quarantine());
+    }
+
+    #[test]
+    fn arming_rejects_payload_drift_in_final_admission() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, changed: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x44 && self.changed.get() { v.map(|x| x ^ 4) } else { v }
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unexpected enable") }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let changed = Cell::new(false);
+            let mut drift = Drift { inner: f, changed: &changed };
+            let mut arm = MsiArming::new();
+            let mut checks = 0;
+            assert_eq!(arm.arm(&mut drift, ID, cap, msg(), || {
+                checks += 1;
+                if checks == 4 { changed.set(true); }
+                true
+            }), Err(MsiStageError::State));
+            assert!(changed.get());
+            assert!(!arm.armed());
+            assert!(!arm.requires_quarantine());
+        }
     }
 
     #[test]
