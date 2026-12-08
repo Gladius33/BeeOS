@@ -93,7 +93,8 @@ impl Pending{
         for _ in 0..budget{
             let status=r.read64(CMD);
             if status==self.dir{
-                return if self.same(r){Ok(())}else{Err(Error::Readback)};
+                // A matching descriptor is not enough if RUN reappears during readback.
+                return if self.same(r) && r.read64(CMD)==self.dir{Ok(())}else{Err(Error::Readback)};
             }
             if status!=RUN|self.dir{return Err(Error::Readback);}
             core::hint::spin_loop();
@@ -344,6 +345,28 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_completion_rejects_restart_during_descriptor_readback() {
+        struct Restart { reads: u32 }
+        impl Registers for Restart {
+            fn read32(&mut self, _: usize) -> u32 { 0x010000ed }
+            fn read64(&mut self, offset: usize) -> u64 {
+                match offset {
+                    SRC => 0x100000,
+                    DST => BUFFER,
+                    COUNT => CANARY_BYTES,
+                    CMD => { self.reads += 1; if self.reads == 1 { 0 } else { RUN } }
+                    _ => panic!("unexpected register"),
+                }
+            }
+            fn write64(&mut self, _: usize, _: u64) { panic!("completion must not write"); }
+        }
+        let mut r = Restart { reads: 0 };
+        let pending = Pending { src: 0x100000, dst: BUFFER, dir: 0 };
+        assert_eq!(pending.finish(&mut r, 1), Err(Error::Readback));
+        assert_eq!(r.reads, 2);
+    }
+
     #[test]
     fn irq_gate_quarantine_unwind_cannot_reopen_or_repeat_teardown() {
         let gate = IrqGate::new();
