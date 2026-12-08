@@ -234,6 +234,18 @@ impl IrqGate {
             }
         }
         let mut guarded = Guarded { gate: self, inner: r, denied: false };
+        // If a host-side callback unwinds, close admission without claiming
+        // successful completion. On aborting kernels no destructor is promised.
+        struct FinishOnUnwind<'a>(&'a IrqGate);
+        impl Drop for FinishOnUnwind<'_> {
+            fn drop(&mut self) {
+                let state = &self.0.state;
+                if state.compare_exchange(1, 5, Ordering::AcqRel, Ordering::Acquire) == Err(3) {
+                    let _ = state.compare_exchange(3, 6, Ordering::AcqRel, Ordering::Acquire);
+                }
+            }
+        }
+        let _finish = FinishOnUnwind(self);
         let result = IrqProbe::new().pulse(&mut guarded, || {
             self.state.load(Ordering::Acquire) == 1
                 && authorized()
@@ -320,6 +332,24 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_unwind_closes_admission_without_success() {
+        for revoke in [false, true] {
+            let gate = IrqGate::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut bus = IrqFake { status: 0, writes: Vec::new(), stuck: false };
+                let _ = gate.pulse(&mut bus, || {
+                    if revoke { gate.revoke(); }
+                    panic!("authority callback unwind");
+                });
+            }));
+            assert!(result.is_err());
+            assert!(gate.software_quiescent());
+            assert_eq!(gate.software_outcome(), if revoke { None } else { Some(false) });
+            assert_eq!(gate.revoke_and_wait_software(1), Ok(()));
+            assert!(gate.revoked_software_quiescent());
+        }
+    }
     #[test]
     fn irq_gate_quarantine_claim_is_terminal_even_on_failure() {
         let gate = IrqGate::new();
