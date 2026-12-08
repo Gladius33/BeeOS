@@ -33,6 +33,15 @@ fn fixture_msi_control_write(offset:u8, expected:u16, value:u16)->bool{
     let flags:u64;
     unsafe{asm!("pushfq; pop {}",out(reg)flags,options(preserves_flags));}
     if flags&(1<<9)!=0{return false;}
+    // Serialize this containment adapter against concurrent or reentrant callers.
+    // Other legacy PCI paths must join the same gate before SMP qualification.
+    static CONTAINMENT_BUSY:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+    if CONTAINMENT_BUSY.compare_exchange(false,true,core::sync::atomic::Ordering::Acquire,core::sync::atomic::Ordering::Relaxed).is_err(){return false;}
+    struct ReleaseContainment;
+    impl Drop for ReleaseContainment{
+        fn drop(&mut self){CONTAINMENT_BUSY.store(false,core::sync::atomic::Ordering::Release);}
+    }
+    let _release=ReleaseContainment;
     fixture_pci_scope(||{
     let mut cfg=GuestIrPci{device:4};
     let Ok(cap)=pci::MsiCapability::discover_with_enable(&mut cfg,0x11e81234,expected&1!=0)else{return false;};
