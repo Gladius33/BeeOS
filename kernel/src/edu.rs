@@ -166,6 +166,9 @@ impl IrqProbe{
         if r.read_irq(0x24)!=0{return Err(Error::Readback);}
         // A final status read can itself overlap ownership loss.
         if !authorized(){return Err(Error::Readback);}
+        // Recheck identity after the final authority observation. This is
+        // only a software witness, not exclusive hardware ownership.
+        if r.read_irq(0)!=0x010000ed{return Err(Error::Readback);}
         Ok(())
     }
 }
