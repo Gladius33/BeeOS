@@ -123,6 +123,9 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     }
     // Never request an interrupt. Require a live RUN witness, not a stale
     // idle command, and then bounded completion with unchanged direction.
+    // Staging is not exclusive ownership. Never launch if the command
+    // register already reports a conflicting operation.
+    if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(CMD,RUN|dir);
     if r.read64(CMD)!=RUN|dir{return Err(Error::Readback);}
     Ok(Pending{src,dst,dir})
@@ -1120,6 +1123,27 @@ mod tests{
         }
     }
     fn pair()->CanaryPair{CanaryPair::new(0x110000,0x120000).unwrap()}
+    #[test]
+    fn dma_staging_detects_competing_command_without_launch() {
+        struct Race { inner: Fake, command_reads: usize }
+        impl Registers for Race {
+            fn read32(&mut self, o: usize) -> u32 { self.inner.read32(o) }
+            fn read64(&mut self, o: usize) -> u64 {
+                if o == CMD {
+                    self.command_reads += 1;
+                    if self.command_reads == 2 { return RUN; }
+                }
+                self.inner.read64(o)
+            }
+            fn write64(&mut self, o: usize, v: u64) {
+                assert_ne!(o, CMD, "competing DMA must not be launched");
+                self.inner.write64(o, v);
+            }
+        }
+        let mut r = Race { inner: Fake::new(), command_reads: 0 };
+        assert_eq!(transfer(&mut r, pair(), Direction::LoadSource, 3), Err(Error::Busy));
+        assert_eq!(r.inner.writes.len(), 3);
+    }
     #[test]fn fixed_canaries_and_transfer_order(){
         let mut f=Fake::new();
         assert_eq!(transfer(&mut f,pair(),Direction::LoadSource,3),Ok(()));
