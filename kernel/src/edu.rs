@@ -298,6 +298,8 @@ impl IrqGate {
     // Close admission and wait for software return as one monitor operation.
     // Success is deliberately not a hardware drain or reuse certificate.
     pub(crate) fn revoke_and_wait_software(&self, budget: u32) -> Result<(), Error> {
+        // Reject an invalid wait budget before consuming the one-shot gate.
+        if budget == 0 { return Err(Error::Timeout); }
         self.revoke();
         self.wait_revoked_software(budget)
     }
@@ -332,6 +334,14 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_gate_zero_budget_does_not_consume_admission() {
+        let gate = IrqGate::new();
+        assert_eq!(gate.revoke_then_quarantine(0, || panic!("zero budget teardown")), Err(Error::Timeout));
+        assert!(!gate.admission_consumed());
+        assert!(!gate.revocation_requested());
+        assert_eq!(gate.revoke_and_wait_software(1), Ok(()));
+    }
     #[test]
     fn irq_gate_unwind_closes_admission_without_success() {
         for revoke in [false, true] {
