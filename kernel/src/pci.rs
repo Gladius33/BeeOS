@@ -416,6 +416,13 @@ impl MsiArming{
             c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
             return Err(MsiStageError::Readback);
         }
+        // The post-write authority observation may invalidate the payload witness.
+        if c.read(o)!=Some(header|(1<<16))||c.read(0)!=Some(identity)||
+            MsiCapability::discover_with_enable(c,identity,true)!=Ok(cap)||
+            c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data){
+            return Err(MsiStageError::Readback);
+        }
         self.armed=true;Ok(())
     }
 }
@@ -479,6 +486,40 @@ mod msi_stage_tests{
             assert!(changed.get());
             assert!(!arm.armed());
             assert!(!arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn arming_post_write_callback_payload_drift_requires_quarantine() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, changed: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x44 && self.changed.get() { v.map(|x| x ^ 4) } else { v }
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, o: u8, v: u16) -> bool { self.inner.write16(o, v) }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            f.writes.clear();
+            let changed = Cell::new(false);
+            let mut bus = Drift { inner: f, changed: &changed };
+            let mut arm = MsiArming::new();
+            let mut checks = 0;
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || {
+                checks += 1;
+                if checks == 5 { changed.set(true); }
+                true
+            }), Err(MsiStageError::Readback));
+            assert!(changed.get());
+            assert!(!arm.armed());
+            assert!(arm.requires_quarantine());
+            assert_eq!(bus.inner.writes.len(), 1);
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
         }
     }
 
