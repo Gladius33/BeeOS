@@ -87,7 +87,9 @@ impl Pending{
             r.read64(DST)==self.dst && r.read64(COUNT)==CANARY_BYTES
     }
     pub(crate) fn running(&self,r:&mut impl Registers)->bool{
-        self.same(r) && r.read64(CMD)==RUN|self.dir
+        // Check RUN before descriptor access as well as after it. A stopped
+        // command is not an active witness, even if its descriptors match.
+        r.read64(CMD)==RUN|self.dir && self.same(r) && r.read64(CMD)==RUN|self.dir
     }
     pub(crate) fn finish(self,r:&mut impl Registers,budget:u32)->Result<(),Error>{
         for _ in 0..budget{
@@ -345,6 +347,21 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_running_rejects_idle_before_descriptor_access() {
+        struct Idle;
+        impl Registers for Idle {
+            fn read32(&mut self, _: usize) -> u32 { panic!("idle identity access"); }
+            fn read64(&mut self, offset: usize) -> u64 {
+                assert_eq!(offset, CMD);
+                0
+            }
+            fn write64(&mut self, _: usize, _: u64) { panic!("witness must not write"); }
+        }
+        let pending = Pending { src: 0x100000, dst: BUFFER, dir: 0 };
+        assert!(!pending.running(&mut Idle));
+    }
+
     #[test]
     fn dma_completion_rejects_restart_during_descriptor_readback() {
         struct Restart { reads: u32 }
