@@ -334,6 +334,19 @@ impl IrqGate {
 #[cfg(test)]
 mod tests{
     #[test]
+    fn irq_gate_quarantine_unwind_cannot_reopen_or_repeat_teardown() {
+        let gate = IrqGate::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = gate.revoke_then_quarantine(1, || panic!("teardown interrupted"));
+        }));
+        assert!(result.is_err());
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+        assert_eq!(gate.revoke_then_quarantine(1, || panic!("duplicate teardown")), Err(Error::Busy));
+        assert_eq!(gate.pulse(&mut IrqFake { status: 0, writes: Vec::new(), stuck: false },
+            || panic!("revoked admission")), Err(Error::Busy));
+    }
+    #[test]
     fn irq_gate_zero_budget_closes_admission_without_quarantine() {
         let gate = IrqGate::new();
         assert_eq!(gate.revoke_then_quarantine(0, || panic!("zero budget teardown")), Err(Error::Timeout));
