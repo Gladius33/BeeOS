@@ -61,6 +61,10 @@ fn fixture_pci_write(address:u32,command:u16){
     }
 }
 fn fixture_pci_scope<T>(op:impl FnOnce()->T)->Option<T>{
+    // Match the fixture MMIO contract: never enter with maskable interrupts enabled.
+    let flags:u64;
+    unsafe { asm!("pushfq; pop {}", out(reg) flags, options(preserves_flags)); }
+    if flags & (1 << 9) != 0 { return None; }
     static BUSY:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
     if BUSY.compare_exchange(false,true,core::sync::atomic::Ordering::Acquire,core::sync::atomic::Ordering::Relaxed).is_err(){return None;}
     struct Release;
@@ -68,9 +72,15 @@ fn fixture_pci_scope<T>(op:impl FnOnce()->T)->Option<T>{
     let _release=Release;
     let saved:u32;
     unsafe{asm!("in eax, dx",in("dx")0xcf8u16,out("eax")saved,options(nostack,preserves_flags));}
-    let result=op();
-    unsafe{asm!("out dx, eax",in("dx")0xcf8u16,in("eax")saved,options(nostack,preserves_flags));}
-    Some(result)
+    // Restore the shared selector before releasing the transaction lock.
+    struct RestoreCf8(u32);
+    impl Drop for RestoreCf8 {
+        fn drop(&mut self) {
+            unsafe { asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") self.0, options(nostack,preserves_flags)); }
+        }
+    }
+    let _restore = RestoreCf8(saved);
+    Some(op())
 }
 fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(usize)->T)->Option<T>{
     if !matches!(unsafe{bee_vtd_fixture()},1|2) || !protections_ok() || base&4095!=0 ||
