@@ -112,6 +112,9 @@ pub(crate) fn start_selective(r:&mut impl Registers,direction:Direction)->Result
 fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Error>{
     if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
+    // The idle observation is not an ownership witness. Reject identity drift
+    // before programming the fixed laboratory DMA command.
+    if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
     r.write64(SRC,src);
     r.write64(DST,dst);
     r.write64(COUNT,CANARY_BYTES);
