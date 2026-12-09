@@ -339,7 +339,13 @@ impl IrqGate {
         });
         // Linearize successful software completion against a racing revoke.
         // This is not a hardware drain witness and never reopens admission.
-        let result = if guarded.denied { Err(Error::Readback) } else { result };
+        // Failed probes must also observe authority loss before publishing
+        // a terminal outcome. Preserve the original error when authority holds.
+        let result = if guarded.denied { Err(Error::Readback) } else if result.is_err()
+            && self.state.load(Ordering::Acquire) == 1 && !authorized() {
+            self.revoke();
+            result
+        } else { result };
         // Failure is terminal too; neither terminal state proves hardware drain.
         let terminal = if result.is_ok() { 4 } else { 5 };
         match self.state.compare_exchange(1, terminal, Ordering::AcqRel, Ordering::Acquire) {
@@ -419,6 +425,27 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_failed_identity_rechecks_authority_before_terminal_outcome() {
+        struct InvalidIdentity;
+        impl IrqRegisters for InvalidIdentity {
+            fn read_irq(&mut self, offset: usize) -> u32 {
+                assert_eq!(offset, 0);
+                0
+            }
+            fn write_irq(&mut self, _: usize, _: u32) { panic!("unexpected write") }
+        }
+        let gate = IrqGate::new();
+        let mut checks = 0;
+        assert_eq!(gate.pulse(&mut InvalidIdentity, || {
+            checks += 1;
+            checks == 1
+        }), Err(Error::Identity));
+        assert_eq!(checks, 2);
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+    }
+
     #[test]
     fn dma_failed_identity_still_rechecks_authority_before_terminal_outcome() {
         let gate = IrqGate::new();
