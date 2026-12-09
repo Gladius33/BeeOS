@@ -227,6 +227,51 @@ impl IrqGate {
         }
         false
     }
+    // DMA and IRQ operations must share the same gate for a single endpoint.
+    // This bounded software admission does not certify hardware drain.
+    pub(crate) fn dma_selective(&self, r: &mut impl Registers,
+        direction: Direction, budget: u32) -> Result<(), Error> {
+        use core::sync::atomic::Ordering;
+        if budget == 0 { return Err(Error::Timeout); }
+        self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Busy)?;
+        struct Guard<'a, R> { gate: &'a IrqGate, inner: &'a mut R, denied: bool }
+        impl<R: Registers> Registers for Guard<'_, R> {
+            fn read32(&mut self, o: usize) -> u32 {
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.read32(o)
+                } else { self.denied = true; u32::MAX }
+            }
+            fn read64(&mut self, o: usize) -> u64 {
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.read64(o)
+                } else { self.denied = true; u64::MAX }
+            }
+            fn write64(&mut self, o: usize, v: u64) {
+                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    self.inner.write64(o, v);
+                } else { self.denied = true; }
+            }
+        }
+        struct Terminal<'a>(&'a IrqGate);
+        impl Drop for Terminal<'_> {
+            fn drop(&mut self) {
+                let s = &self.0.state;
+                if s.compare_exchange(1, 5, Ordering::AcqRel, Ordering::Acquire) == Err(3) {
+                    let _ = s.compare_exchange(3, 6, Ordering::AcqRel, Ordering::Acquire);
+                }
+            }
+        }
+        let _terminal = Terminal(self);
+        let mut guarded = Guard { gate: self, inner: r, denied: false };
+        let result = transfer_selective(&mut guarded, direction, budget);
+        let result = if guarded.denied { Err(Error::Readback) } else { result };
+        match self.state.compare_exchange(1, if result.is_ok() {4} else {5},
+            Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => result,
+            Err(_) => Err(Error::Readback),
+        }
+    }
     // A gate is deliberately single-use, even on failure. Re-admission
     // requires an independent monitor-controlled hardware teardown.
     pub(crate) fn pulse(&self, r: &mut impl IrqRegisters,
@@ -355,6 +400,25 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn shared_gate_revocation_during_dma_identity_blocks_all_writes() {
+        struct Revoked<'a>(&'a IrqGate);
+        impl Registers for Revoked<'_> {
+            fn read32(&mut self, _: usize) -> u32 {
+                self.0.revoke();
+                0x010000ed
+            }
+            fn read64(&mut self, _: usize) -> u64 { panic!("read after revoke") }
+            fn write64(&mut self, _: usize, _: u64) { panic!("write after revoke") }
+        }
+        let gate = IrqGate::new();
+        let mut r = Revoked(&gate);
+        assert!(gate.dma_selective(&mut r, Direction::LoadSource, 3).is_err());
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+        assert_eq!(gate.dma_selective(&mut r, Direction::LoadSource, 3), Err(Error::Busy));
+    }
+
     #[test]
     fn invalid_dma_direction_never_accesses_device() {
         struct Forbidden;
