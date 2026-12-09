@@ -281,7 +281,7 @@ impl IrqGate {
         let _terminal = Terminal(self);
         let mut guarded = Guard { gate: self, inner: r, denied: false, authorized: &mut authorized };
         let result = transfer_selective(&mut guarded, direction, budget);
-        let result = if guarded.denied || (result.is_ok() && !guarded.reserve()) { Err(Error::Readback) } else { result };
+        let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
         match self.state.compare_exchange(1, if result.is_ok() {4} else {5},
             Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => result,
@@ -419,6 +419,22 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_failed_identity_still_rechecks_authority_before_terminal_outcome() {
+        let gate = IrqGate::new();
+        let mut r = Fake::new();
+        r.id = 0;
+        let mut checks = 0;
+        assert_eq!(gate.dma_selective_authorized(&mut r, Direction::LoadSource, 1, || {
+            checks += 1;
+            checks == 1
+        }), Err(Error::Readback));
+        assert_eq!(checks, 2);
+        assert!(r.writes.is_empty());
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+    }
+
     #[test]
     fn revoked_dma_gate_does_not_consult_authority() {
         struct Forbidden;
