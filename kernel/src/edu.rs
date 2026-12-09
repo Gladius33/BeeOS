@@ -86,7 +86,8 @@ pub(crate) struct Pending{src:u64,dst:u64,dir:u64}
 impl Pending{
     fn same(&self,r:&mut impl Registers)->bool{
         r.read32(ID)==0x010000ed && r.read64(SRC)==self.src &&
-            r.read64(DST)==self.dst && r.read64(COUNT)==CANARY_BYTES
+            r.read64(DST)==self.dst && r.read64(COUNT)==CANARY_BYTES &&
+            r.read32(ID)==0x010000ed
     }
     pub(crate) fn running(&self,r:&mut impl Registers)->bool{
         // Check RUN before descriptor access as well as after it. A stopped
@@ -437,6 +438,30 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_completion_rejects_identity_loss_during_descriptor_readback() {
+        struct Drift { inner: Fake, armed: bool, lost: bool }
+        impl Registers for Drift {
+            fn read32(&mut self, o: usize) -> u32 {
+                if self.lost { 0 } else { self.inner.read32(o) }
+            }
+            fn read64(&mut self, o: usize) -> u64 {
+                let value = self.inner.read64(o);
+                if self.armed && o == COUNT { self.lost = true; }
+                value
+            }
+            fn write64(&mut self, o: usize, v: u64) {
+                assert!(!self.armed);
+                self.inner.write64(o, v);
+            }
+        }
+        let mut r = Drift { inner: Fake::new(), armed: false, lost: false };
+        let pending = start_selective(&mut r, Direction::LoadSource).unwrap();
+        r.armed = true;
+        assert_eq!(pending.finish(&mut r, 3), Err(Error::Readback));
+        assert!(r.lost);
+    }
+
     #[test]
     fn dma_descriptor_drift_during_final_identity_prevents_launch() {
         struct Drift { inner: Fake, identities: usize }
