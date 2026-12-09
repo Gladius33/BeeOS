@@ -814,7 +814,8 @@ mod tests{
         }
         let gate=IrqGate::new();
         assert_eq!(gate.pulse(&mut Forbidden,||false),Err(Error::Busy));
-        assert_eq!(gate.software_outcome(),Some(false));
+        assert_eq!(gate.software_outcome(), None);
+        assert!(gate.revoked_software_quiescent());
         assert_eq!(gate.pulse(&mut Forbidden,||true),Err(Error::Busy));
     }
     #[test]fn irq_gate_revocation_before_admission_never_touches_registers(){
@@ -938,7 +939,8 @@ mod tests{
                 allowed
             });
             assert_eq!(result.is_ok(),allowed);
-            assert_eq!(gate.software_outcome(),Some(allowed));
+            assert_eq!(gate.software_outcome(),if allowed { Some(true) } else { None });
+            assert_eq!(gate.revoked_software_quiescent(), !allowed);
             assert!(!gate.revoke());
             assert_eq!(gate.software_outcome(),None);
             assert!(gate.revocation_requested());
@@ -1042,7 +1044,8 @@ mod tests{
         assert_eq!(gate.pulse(&mut r,||false),Err(Error::Busy));
         assert_eq!(gate.pulse(&mut r,||panic!("failed gate reopened")),Err(Error::Busy));
         assert!(r.writes.is_empty());
-        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),5);
+        assert_eq!(gate.state.load(core::sync::atomic::Ordering::Acquire),6);
+        assert!(gate.revoked_software_quiescent());
         assert!(!gate.revoke());
         assert!(gate.revocation_requested());
     }
@@ -1252,7 +1255,8 @@ mod tests{
             let gate=IrqGate::new();
             assert!(gate.pulse(&mut r,||authority.get()).is_err());
             assert_eq!(r.inner.writes.len(),if fail_at==2{0}else{1});
-            assert_eq!(gate.software_outcome(),Some(false));
+            assert_eq!(gate.software_outcome(), None);
+        assert!(gate.revoked_software_quiescent());
             assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
         }
     }
@@ -1274,7 +1278,8 @@ mod tests{
         let gate=IrqGate::new();
         assert_eq!(gate.pulse(&mut r,||authority.get()),Err(Error::Readback));
         assert_eq!(r.inner.writes,[(0x60,1),(0x64,1)]);
-        assert_eq!(gate.software_outcome(),Some(false));
+        assert_eq!(gate.software_outcome(), None);
+        assert!(gate.revoked_software_quiescent());
         assert_eq!(gate.pulse(&mut r,||true),Err(Error::Busy));
     }
     #[test]
@@ -1300,7 +1305,8 @@ mod tests{
         assert_eq!(gate.pulse(&mut r, || authority.get()), Err(Error::Readback));
         assert_eq!(r.reads, 5);
         assert_eq!(r.inner.writes, [(0x60, 1), (0x64, 1)]);
-        assert_eq!(gate.software_outcome(), Some(false));
+        assert_eq!(gate.software_outcome(), None);
+        assert!(gate.revoked_software_quiescent());
         assert_eq!(gate.pulse(&mut r, || true), Err(Error::Busy));
     }
     #[test]fn irq_probe_rejects_authority_loss_at_every_checkpoint(){
