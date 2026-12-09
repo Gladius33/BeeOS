@@ -229,6 +229,8 @@ impl IrqGate {
     }
     // DMA and IRQ operations must share the same gate for a single endpoint.
     // This bounded software admission does not certify hardware drain.
+    // Unconditional authority is permitted only in host fixtures.
+    #[cfg(test)]
     pub(crate) fn dma_selective(&self, r: &mut impl Registers,
         direction: Direction, budget: u32) -> Result<(), Error> {
         self.dma_selective_authorized(r, direction, budget, || true)
@@ -245,6 +247,7 @@ impl IrqGate {
         struct Guard<'a, R, F> { gate: &'a IrqGate, inner: &'a mut R, denied: bool, authorized: F }
         impl<R, F: FnMut() -> bool> Guard<'_, R, F> {
             fn reserve(&mut self) -> bool {
+                if self.gate.state.load(Ordering::Acquire) != 1 { return false; }
                 if !(self.authorized)() { self.gate.revoke(); return false; }
                 self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
             }
@@ -416,6 +419,20 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn revoked_dma_gate_does_not_consult_authority() {
+        struct Forbidden;
+        impl Registers for Forbidden {
+            fn read32(&mut self, _: usize) -> u32 { panic!("read") }
+            fn read64(&mut self, _: usize) -> u64 { panic!("read") }
+            fn write64(&mut self, _: usize, _: u64) { panic!("write") }
+        }
+        let gate = IrqGate::new();
+        gate.revoke();
+        assert_eq!(gate.dma_selective_authorized(&mut Forbidden, Direction::LoadSource, 1,
+            || panic!("authority consulted after revocation")), Err(Error::Busy));
+    }
+
     #[test]
     fn irq_authority_denial_is_sticky_and_blocks_dma() {
         struct Forbidden;
