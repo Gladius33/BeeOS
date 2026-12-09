@@ -231,24 +231,37 @@ impl IrqGate {
     // This bounded software admission does not certify hardware drain.
     pub(crate) fn dma_selective(&self, r: &mut impl Registers,
         direction: Direction, budget: u32) -> Result<(), Error> {
+        self.dma_selective_authorized(r, direction, budget, || true)
+    }
+    // The independent authority is checked before each atomic reservation.
+    // Loss closes admission permanently; prior reservations may still finish.
+    pub(crate) fn dma_selective_authorized(&self, r: &mut impl Registers,
+        direction: Direction, budget: u32, mut authorized: impl FnMut() -> bool)
+        -> Result<(), Error> {
         use core::sync::atomic::Ordering;
         if budget == 0 { return Err(Error::Timeout); }
         self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Busy)?;
-        struct Guard<'a, R> { gate: &'a IrqGate, inner: &'a mut R, denied: bool }
-        impl<R: Registers> Registers for Guard<'_, R> {
+        struct Guard<'a, R, F> { gate: &'a IrqGate, inner: &'a mut R, denied: bool, authorized: F }
+        impl<R, F: FnMut() -> bool> Guard<'_, R, F> {
+            fn reserve(&mut self) -> bool {
+                if !(self.authorized)() { self.gate.revoke(); return false; }
+                self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            }
+        }
+        impl<R: Registers, F: FnMut() -> bool> Registers for Guard<'_, R, F> {
             fn read32(&mut self, o: usize) -> u32 {
-                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                if self.reserve() {
                     self.inner.read32(o)
                 } else { self.denied = true; u32::MAX }
             }
             fn read64(&mut self, o: usize) -> u64 {
-                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                if self.reserve() {
                     self.inner.read64(o)
                 } else { self.denied = true; u64::MAX }
             }
             fn write64(&mut self, o: usize, v: u64) {
-                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                if self.reserve() {
                     self.inner.write64(o, v);
                 } else { self.denied = true; }
             }
@@ -263,9 +276,9 @@ impl IrqGate {
             }
         }
         let _terminal = Terminal(self);
-        let mut guarded = Guard { gate: self, inner: r, denied: false };
+        let mut guarded = Guard { gate: self, inner: r, denied: false, authorized: &mut authorized };
         let result = transfer_selective(&mut guarded, direction, budget);
-        let result = if guarded.denied { Err(Error::Readback) } else { result };
+        let result = if guarded.denied || (result.is_ok() && !guarded.reserve()) { Err(Error::Readback) } else { result };
         match self.state.compare_exchange(1, if result.is_ok() {4} else {5},
             Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => result,
@@ -400,6 +413,20 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_authority_denial_is_terminal_without_device_access() {
+        struct Forbidden;
+        impl Registers for Forbidden {
+            fn read32(&mut self, _: usize) -> u32 { panic!("unauthorized read") }
+            fn read64(&mut self, _: usize) -> u64 { panic!("unauthorized read") }
+            fn write64(&mut self, _: usize, _: u64) { panic!("unauthorized write") }
+        }
+        let gate = IrqGate::new();
+        assert_eq!(gate.dma_selective_authorized(&mut Forbidden, Direction::LoadSource, 1, || false), Err(Error::Readback));
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+        assert_eq!(gate.dma_selective(&mut Forbidden, Direction::LoadSource, 1), Err(Error::Busy));
+    }
     #[test]
     fn shared_gate_revocation_during_dma_identity_blocks_all_writes() {
         struct Revoked<'a>(&'a IrqGate);
