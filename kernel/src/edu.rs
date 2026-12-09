@@ -133,6 +133,9 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     // Staging is not exclusive ownership. Never launch if the command
     // register already reports a conflicting operation.
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
+    // Revalidate endpoint identity after descriptor staging, before launch.
+    if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
+    if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(CMD,RUN|dir);
     // running() checks CMD before and after descriptor access. Avoid an
     // additional MMIO observation on the short-lived RUN path.
@@ -425,6 +428,25 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_identity_drift_after_staging_prevents_launch() {
+        struct Drift { staged: bool, src: u64, dst: u64, count: u64 }
+        impl Registers for Drift {
+            fn read32(&mut self, _: usize) -> u32 {
+                if self.staged { 0 } else { 0x010000ed }
+            }
+            fn read64(&mut self, o: usize) -> u64 {
+                match o { SRC => self.src, DST => self.dst, COUNT => self.count, CMD => 0, _ => panic!("unexpected read") }
+            }
+            fn write64(&mut self, o: usize, v: u64) {
+                match o { SRC => self.src=v, DST => self.dst=v, COUNT => { self.count=v; self.staged=true; }, _ => panic!("launch after identity drift") }
+            }
+        }
+        let mut r = Drift { staged:false, src:0, dst:0, count:0 };
+        assert!(matches!(start_selective(&mut r, Direction::LoadSource), Err(Error::Identity)));
+        assert!(r.staged);
+    }
+
     #[test]
     fn irq_failed_identity_rechecks_authority_before_terminal_outcome() {
         struct InvalidIdentity;
