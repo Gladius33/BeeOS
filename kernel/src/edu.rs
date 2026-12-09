@@ -122,6 +122,9 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     // The idle observation is not an ownership witness. Reject identity drift
     // before programming the fixed laboratory DMA command.
     if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
+    // Identity observation may overlap a competing command. Do not stage
+    // descriptors if the endpoint is no longer idle.
+    if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(SRC,src);
     r.write64(DST,dst);
     r.write64(COUNT,CANARY_BYTES);
@@ -428,6 +431,28 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_busy_after_identity_recheck_prevents_staging() {
+        struct BusyAfterIdentity { identities: u32 }
+        impl Registers for BusyAfterIdentity {
+            fn read32(&mut self, o: usize) -> u32 {
+                assert_eq!(o, ID);
+                self.identities += 1;
+                0x010000ed
+            }
+            fn read64(&mut self, o: usize) -> u64 {
+                assert_eq!(o, CMD);
+                if self.identities >= 2 { RUN } else { 0 }
+            }
+            fn write64(&mut self, _: usize, _: u64) {
+                panic!("descriptor staging while busy");
+            }
+        }
+        let mut r = BusyAfterIdentity { identities: 0 };
+        assert!(matches!(start_selective(&mut r, Direction::LoadSource), Err(Error::Busy)));
+        assert_eq!(r.identities, 2);
+    }
+
     #[test]
     fn dma_identity_drift_after_staging_prevents_launch() {
         struct Drift { staged: bool, src: u64, dst: u64, count: u64 }
