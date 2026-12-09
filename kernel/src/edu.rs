@@ -327,9 +327,12 @@ impl IrqGate {
         }
         let _finish = FinishOnUnwind(self);
         let result = IrqProbe::new().pulse(&mut guarded, || {
+            if self.state.load(Ordering::Acquire) != 1 { return false; }
+            if !authorized() {
+                self.revoke();
+                return false;
+            }
             self.state.load(Ordering::Acquire) == 1
-                && authorized()
-                && self.state.load(Ordering::Acquire) == 1
         });
         // Linearize successful software completion against a racing revoke.
         // This is not a hardware drain witness and never reopens admission.
@@ -413,6 +416,25 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn irq_authority_denial_is_sticky_and_blocks_dma() {
+        struct Forbidden;
+        impl IrqRegisters for Forbidden {
+            fn read_irq(&mut self, _: usize) -> u32 { panic!("unauthorized IRQ read") }
+            fn write_irq(&mut self, _: usize, _: u32) { panic!("unauthorized IRQ write") }
+        }
+        impl Registers for Forbidden {
+            fn read32(&mut self, _: usize) -> u32 { panic!("unauthorized DMA read") }
+            fn read64(&mut self, _: usize) -> u64 { panic!("unauthorized DMA read") }
+            fn write64(&mut self, _: usize, _: u64) { panic!("unauthorized DMA write") }
+        }
+        let gate = IrqGate::new();
+        assert_eq!(gate.pulse(&mut Forbidden, || false), Err(Error::Busy));
+        assert!(gate.revoked_software_quiescent());
+        assert_eq!(gate.software_outcome(), None);
+        assert_eq!(gate.dma_selective_authorized(&mut Forbidden, Direction::LoadSource, 1, || true), Err(Error::Busy));
+    }
+
     #[test]
     fn dma_authority_denial_is_terminal_without_device_access() {
         struct Forbidden;
