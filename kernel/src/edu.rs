@@ -76,6 +76,8 @@ pub(crate) fn transfer_dual_peer(r:&mut impl Registers,plan:&crate::vtd_mapping:
 fn transfer_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64,budget:u32)
     ->Result<(),Error>{
     if budget==0{return Err(Error::Timeout);}
+    // A failed launch witness may follow a real command write. The caller
+    // must retain the fixture quarantine on every error; no retry is implied.
     start_fixed(r,src,dst,dir)?.finish(r,budget)
 }
 /// Non-copyable witness of a command observed RUNning. The fixed fixture
@@ -113,6 +115,8 @@ pub(crate) fn start_selective(r:&mut impl Registers,direction:Direction)->Result
     start_fixed(r,src,dst,dir)
 }
 fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Error>{
+    // Reject invalid internal directions before any device access.
+    if dir != 0 && dir != TO_RAM { return Err(Error::Address); }
     if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     // The idle observation is not an ownership witness. Reject identity drift
@@ -351,6 +355,19 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn invalid_dma_direction_never_accesses_device() {
+        struct Forbidden;
+        impl Registers for Forbidden {
+            fn read32(&mut self, _: usize) -> u32 { panic!("unexpected read") }
+            fn read64(&mut self, _: usize) -> u64 { panic!("unexpected read") }
+            fn write64(&mut self, _: usize, _: u64) { panic!("unexpected write") }
+        }
+        for dir in [RUN, RUN | TO_RAM, 4, u64::MAX] {
+            assert!(matches!(start_fixed(&mut Forbidden, 0x100000, BUFFER, dir), Err(Error::Address)));
+        }
+    }
+
     #[test]
     fn dma_launch_uses_two_active_command_observations() {
         struct ShortRun { launched: bool, active_reads: u32 }
