@@ -139,6 +139,12 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     // Revalidate endpoint identity after descriptor staging, before launch.
     if r.read32(ID)!=0x010000ed{return Err(Error::Identity);}
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
+    // Identity and status reads can overlap descriptor drift. Revalidate
+    // the staged tuple before launch; this is not hardware exclusion.
+    if r.read64(SRC)!=src || r.read64(DST)!=dst || r.read64(COUNT)!=CANARY_BYTES {
+        return Err(Error::Readback);
+    }
+    if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(CMD,RUN|dir);
     // running() checks CMD before and after descriptor access. Avoid an
     // additional MMIO observation on the short-lived RUN path.
@@ -431,6 +437,28 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_descriptor_drift_during_final_identity_prevents_launch() {
+        struct Drift { inner: Fake, identities: usize }
+        impl Registers for Drift {
+            fn read32(&mut self, o: usize) -> u32 {
+                self.identities += 1;
+                self.inner.read32(o)
+            }
+            fn read64(&mut self, o: usize) -> u64 {
+                if o == SRC && self.identities >= 3 { return 0; }
+                self.inner.read64(o)
+            }
+            fn write64(&mut self, o: usize, v: u64) {
+                assert_ne!(o, CMD, "launch with changed descriptor");
+                self.inner.write64(o, v);
+            }
+        }
+        let mut r = Drift { inner: Fake::new(), identities: 0 };
+        assert_eq!(transfer(&mut r, pair(), Direction::LoadSource, 3), Err(Error::Readback));
+        assert_eq!(r.inner.writes.len(), 3);
+    }
+
     #[test]
     fn dma_busy_after_identity_recheck_prevents_staging() {
         struct BusyAfterIdentity { identities: u32 }
@@ -1469,7 +1497,8 @@ mod tests{
             fn read64(&mut self, o: usize) -> u64 {
                 if o == CMD {
                     self.command_reads += 1;
-                    if self.command_reads == 2 { return RUN; }
+                    // The second idle check precedes staging; inject the race after staging.
+                    if self.command_reads == 3 { return RUN; }
                 }
                 self.inner.read64(o)
             }
