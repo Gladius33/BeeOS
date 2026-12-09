@@ -131,7 +131,10 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(CMD,RUN|dir);
     if r.read64(CMD)!=RUN|dir{return Err(Error::Readback);}
-    Ok(Pending{src,dst,dir})
+    let pending = Pending{src,dst,dir};
+    // A RUN observation alone does not bind the active descriptors.
+    if !pending.running(r){return Err(Error::Readback);}
+    Ok(pending)
 }
 // EDU software interrupt registers; QEMU-only, fixed bit, never DMA.
 // Caller must own the endpoint and prove a staged, admitted interrupt route.
@@ -347,6 +350,29 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_launch_rejects_descriptor_drift_after_run() {
+        struct Drift { launched: bool }
+        impl Registers for Drift {
+            fn read32(&mut self, _: usize) -> u32 { 0x010000ed }
+            fn read64(&mut self, offset: usize) -> u64 {
+                match offset {
+                    SRC => if self.launched { 0x101000 } else { 0x100000 },
+                    DST => BUFFER,
+                    COUNT => CANARY_BYTES,
+                    CMD => if self.launched { RUN } else { 0 },
+                    _ => panic!("unexpected register"),
+                }
+            }
+            fn write64(&mut self, offset: usize, _: u64) {
+                if offset == CMD { assert!(!self.launched); self.launched = true; }
+            }
+        }
+        let mut r = Drift { launched: false };
+        assert!(matches!(start_fixed(&mut r, 0x100000, BUFFER, 0), Err(Error::Readback)));
+        assert!(r.launched);
+    }
+
     #[test]
     fn dma_running_rejects_idle_before_descriptor_access() {
         struct Idle;
