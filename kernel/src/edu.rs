@@ -247,7 +247,7 @@ impl IrqGate {
         struct Guard<'a, R, F> { gate: &'a IrqGate, inner: &'a mut R, denied: bool, authorized: F }
         impl<R, F: FnMut() -> bool> Guard<'_, R, F> {
             fn reserve(&mut self) -> bool {
-                if self.gate.state.load(Ordering::Acquire) != 1 { return false; }
+                if self.denied || self.gate.state.load(Ordering::Acquire) != 1 { return false; }
                 if !(self.authorized)() { self.gate.revoke(); return false; }
                 self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
             }
@@ -301,7 +301,7 @@ impl IrqGate {
         struct Guarded<'a, R> { gate: &'a IrqGate, inner: &'a mut R, denied: bool }
         impl<R: IrqRegisters> IrqRegisters for Guarded<'_, R> {
             fn read_irq(&mut self, offset: usize) -> u32 {
-                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                if !self.denied && self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                     self.inner.read_irq(offset)
                 } else {
                     self.denied = true;
@@ -309,7 +309,7 @@ impl IrqGate {
                 }
             }
             fn write_irq(&mut self, offset: usize, value: u32) {
-                if self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                if !self.denied && self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                     self.inner.write_irq(offset, value);
                 } else {
                     self.denied = true;
