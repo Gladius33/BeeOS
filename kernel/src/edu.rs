@@ -130,7 +130,8 @@ fn start_fixed(r:&mut impl Registers,src:u64,dst:u64,dir:u64)->Result<Pending,Er
     // register already reports a conflicting operation.
     if r.read64(CMD)&!TO_RAM!=0{return Err(Error::Busy);}
     r.write64(CMD,RUN|dir);
-    if r.read64(CMD)!=RUN|dir{return Err(Error::Readback);}
+    // running() checks CMD before and after descriptor access. Avoid an
+    // additional MMIO observation on the short-lived RUN path.
     let pending = Pending{src,dst,dir};
     // A RUN observation alone does not bind the active descriptors.
     if !pending.running(r){return Err(Error::Readback);}
@@ -350,6 +351,34 @@ impl IrqGate {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn dma_launch_uses_two_active_command_observations() {
+        struct ShortRun { launched: bool, active_reads: u32 }
+        impl Registers for ShortRun {
+            fn read32(&mut self, _: usize) -> u32 { 0x010000ed }
+            fn read64(&mut self, offset: usize) -> u64 {
+                match offset {
+                    SRC => 0x100000,
+                    DST => BUFFER,
+                    COUNT => CANARY_BYTES,
+                    CMD => {
+                        if !self.launched { return 0; }
+                        self.active_reads += 1;
+                        if self.active_reads <= 2 { RUN } else { 0 }
+                    }
+                    _ => panic!("unexpected register"),
+                }
+            }
+            fn write64(&mut self, offset: usize, _: u64) {
+                if offset == CMD { assert!(!self.launched); self.launched = true; }
+            }
+        }
+        let mut r = ShortRun { launched: false, active_reads: 0 };
+        let pending = start_fixed(&mut r, 0x100000, BUFFER, 0).unwrap();
+        assert_eq!(r.active_reads, 2);
+        assert_eq!(pending.finish(&mut r, 1), Ok(()));
+    }
+
     #[test]
     fn dma_launch_rejects_descriptor_drift_after_run() {
         struct Drift { launched: bool }
