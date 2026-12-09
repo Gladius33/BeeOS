@@ -102,6 +102,8 @@ impl Pending{
                 return if self.same(r) && r.read64(CMD)==self.dir{Ok(())}else{Err(Error::Readback)};
             }
             if status!=RUN|self.dir{return Err(Error::Readback);}
+            // Reject descriptor or identity drift while waiting, not only at completion.
+            if !self.same(r){return Err(Error::Readback);}
             core::hint::spin_loop();
         }
         Err(Error::Timeout)
@@ -1575,6 +1577,16 @@ mod tests{
         let p=start_selective(&mut f,Direction::StoreDestination).unwrap();
         f.id=0;assert!(!p.running(&mut f));
         assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
+    }
+    #[test]
+    fn pending_rejects_descriptor_drift_while_run_is_active() {
+        let mut f=Fake::new();
+        f.mode=1;
+        let p=start_selective(&mut f,Direction::LoadSource).unwrap();
+        f.values[0]^=4096;
+        let writes=f.writes.len();
+        assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
+        assert_eq!(f.writes.len(),writes);
     }
     #[test]fn timeout_or_ignored_command_never_counts_as_completion(){
         for (mode,err) in [(1,Error::Timeout),(2,Error::Readback),(3,Error::Readback)]{
