@@ -992,7 +992,7 @@ mod tests{
             let i=(o-SRC)/8;
             if o==CMD && self.values[i]&RUN!=0{
                 self.reads+=1;
-                if self.mode!=1 && self.reads>=2{self.values[i]&=!RUN;}
+                if self.mode!=1 && self.reads>=3{self.values[i]&=!RUN;}
             }
             if o==COUNT && self.mode==2{0}else{self.values[i]}
         }
@@ -1290,6 +1290,8 @@ mod tests{
         let p=start_selective(&mut f,Direction::LoadSource).unwrap();
         f.values[0]^=4096;
         assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
+        // Use a separate fixture after the failed completion; no retry on the same endpoint.
+        let mut f=Fake::new();
         let p=start_selective(&mut f,Direction::StoreDestination).unwrap();
         f.id=0;assert!(!p.running(&mut f));
         assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
