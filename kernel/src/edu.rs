@@ -483,6 +483,22 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
 #[cfg(test)]
 mod tests{
     #[test]
+    fn split_dma_authority_loss_between_start_and_finish_is_sticky() {
+        let gate = IrqGate::new();
+        let authority = core::cell::Cell::new(true);
+        let mut r = Fake::new();
+        r.mode = 1;
+        let token = gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || authority.get()).unwrap();
+        authority.set(false);
+        assert_eq!(token.finish(1), Err(Error::Readback));
+        assert!(gate.revoked_software_quiescent());
+        authority.set(true);
+        assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || panic!("consumed admission consulted authority")), Err(Error::Busy)));
+    }
+
+    #[test]
     fn split_dma_admission_is_sticky_on_drop_and_revoke() {
         for revoke in [false, true] {
             let gate = IrqGate::new();
