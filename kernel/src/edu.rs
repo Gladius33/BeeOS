@@ -296,21 +296,10 @@ impl IrqGate {
     // The independent authority is checked before each atomic reservation.
     // Loss closes admission permanently; prior reservations may still finish.
     pub(crate) fn dma_selective_authorized(&self, r: &mut impl Registers,
-        direction: Direction, budget: u32, mut authorized: impl FnMut() -> bool)
+        direction: Direction, budget: u32, authorized: impl FnMut() -> bool)
         -> Result<(), Error> {
-        use core::sync::atomic::Ordering;
         if budget == 0 { return Err(Error::Timeout); }
-        self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| Error::Busy)?;
-        let _terminal = DmaTerminal(self);
-        let mut guarded = DmaGuard { gate: self, inner: r, denied: false, authorized: &mut authorized };
-        let result = transfer_selective(&mut guarded, direction, budget);
-        let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
-        match self.state.compare_exchange(1, if result.is_ok() {4} else {5},
-            Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => result,
-            Err(_) => Err(Error::Readback),
-        }
+        self.start_dma_authorized(r, direction, authorized)?.finish(budget)
     }
     // Hold the same single-use admission across start and completion.
     // The returned token retains the exclusive software register borrow.
