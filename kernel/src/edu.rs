@@ -104,6 +104,9 @@ impl Pending{
             if status!=RUN|self.dir{return Err(Error::Readback);}
             // Reject descriptor or identity drift while waiting, not only at completion.
             if !self.same(r){return Err(Error::Readback);}
+            // Completion during readback is permitted, but command drift is not.
+            let observed=r.read64(CMD);
+            if observed!=self.dir && observed!=(RUN|self.dir){return Err(Error::Readback);}
             core::hint::spin_loop();
         }
         Err(Error::Timeout)
@@ -1577,6 +1580,31 @@ mod tests{
         let p=start_selective(&mut f,Direction::StoreDestination).unwrap();
         f.id=0;assert!(!p.running(&mut f));
         assert_eq!(p.finish(&mut f,3),Err(Error::Readback));
+    }
+    #[test]
+    fn pending_rejects_command_drift_during_active_readback() {
+        struct Drift { inner: Fake }
+        impl Registers for Drift {
+            fn read32(&mut self, offset: usize) -> u32 {
+                self.inner.read32(offset)
+            }
+            fn read64(&mut self, offset: usize) -> u64 {
+                if offset == COUNT {
+                    self.inner.values[(CMD-SRC)/8] = RUN | TO_RAM;
+                }
+                self.inner.read64(offset)
+            }
+            fn write64(&mut self, offset: usize, value: u64) {
+                self.inner.write64(offset, value);
+            }
+        }
+        let mut f=Fake::new();
+        f.mode=1;
+        let p=start_selective(&mut f,Direction::LoadSource).unwrap();
+        let writes=f.writes.len();
+        let mut r=Drift{inner:f};
+        assert_eq!(p.finish(&mut r,1),Err(Error::Readback));
+        assert_eq!(r.inner.writes.len(),writes);
     }
     #[test]
     fn pending_rejects_descriptor_drift_while_run_is_active() {
