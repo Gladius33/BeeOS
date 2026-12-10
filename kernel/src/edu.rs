@@ -461,6 +461,11 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
     // Observe an active command under the same admission. A failed witness
     // permanently revokes the token; it is not evidence of hardware drain.
     pub(crate) fn running(&mut self) -> bool {
+        // Check authority before the first observation as well as after it.
+        if !self.guarded.reserve() {
+            self.guarded.gate.revoke();
+            return false;
+        }
         let active = self.pending.running(&mut self.guarded);
         if !active || self.guarded.denied || !self.guarded.reserve() {
             self.guarded.gate.revoke();
@@ -484,6 +489,39 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn split_dma_revocation_prevents_all_further_register_access() {
+        use core::cell::Cell;
+        struct Counted<'a> { inner: Fake, accesses: &'a Cell<usize> }
+        impl Registers for Counted<'_> {
+            fn read32(&mut self, o: usize) -> u32 {
+                self.accesses.set(self.accesses.get() + 1);
+                self.inner.read32(o)
+            }
+            fn read64(&mut self, o: usize) -> u64 {
+                self.accesses.set(self.accesses.get() + 1);
+                self.inner.read64(o)
+            }
+            fn write64(&mut self, o: usize, v: u64) {
+                self.accesses.set(self.accesses.get() + 1);
+                self.inner.write64(o, v);
+            }
+        }
+        let gate = IrqGate::new();
+        let accesses = Cell::new(0);
+        let mut r = Counted { inner: Fake::new(), accesses: &accesses };
+        r.inner.mode = 1;
+        let mut token = gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || true).unwrap();
+        assert!(token.running());
+        let before = accesses.get();
+        assert!(!gate.revoke());
+        assert!(!token.running());
+        assert_eq!(token.finish(2), Err(Error::Readback));
+        assert_eq!(accesses.get(), before);
+        assert!(gate.revoked_software_quiescent());
+    }
+
     #[test]
     fn split_dma_active_observation_revokes_on_authority_loss() {
         let gate = IrqGate::new();
