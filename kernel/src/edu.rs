@@ -471,7 +471,10 @@ pub(crate) struct AdmittedDma<'a, R, F> {
 impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
     pub(crate) fn finish(self, budget: u32) -> Result<(), Error> {
         let Self { pending, mut guarded, terminal } = self;
-        let result = pending.finish(&mut guarded, budget);
+        // A zero polling budget cannot certify completion or permit MMIO.
+        let result = if budget == 0 { Err(Error::Timeout) } else {
+            pending.finish(&mut guarded, budget)
+        };
         let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
         match terminal.0.state.compare_exchange(1, if result.is_ok() {4} else {5},
             Ordering::AcqRel, Ordering::Acquire) {
@@ -482,6 +485,19 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn split_dma_zero_budget_consumes_admission() {
+        let gate = IrqGate::new();
+        let mut r = Fake::new();
+        r.mode = 1;
+        let token = gate.start_dma_authorized(&mut r, Direction::LoadSource, || true).unwrap();
+        assert_eq!(token.finish(0), Err(Error::Timeout));
+        assert_eq!(gate.software_outcome(), Some(false));
+        assert!(gate.software_quiescent());
+        assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || panic!("consumed admission consulted authority")), Err(Error::Busy)));
+    }
+
     #[test]
     fn split_dma_authority_loss_between_start_and_finish_is_sticky() {
         let gate = IrqGate::new();
