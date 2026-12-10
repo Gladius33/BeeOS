@@ -93,6 +93,16 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
     let pat:u32;
     unsafe{asm!("rdmsr",in("ecx")0x277u32,out("eax")pat,out("edx")_,options(nomem,nostack));}
     if pat>>24!=0{return None;}
+    // Serialize the shared scratch mapping across CPUs and reject re-entry.
+    // This is a software fixture lock, not a hardware DMA drain witness.
+    static MMIO_BUSY:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+    if MMIO_BUSY.compare_exchange(false,true,core::sync::atomic::Ordering::Acquire,
+        core::sync::atomic::Ordering::Relaxed).is_err(){return None;}
+    struct ReleaseMmio;
+    impl Drop for ReleaseMmio{
+        fn drop(&mut self){MMIO_BUSY.store(false,core::sync::atomic::Ordering::Release);}
+    }
+    let _release_mmio=ReleaseMmio;
     let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
     let va=0x200000usize;
     unsafe{
