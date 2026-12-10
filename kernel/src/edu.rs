@@ -311,8 +311,12 @@ impl IrqGate {
         let terminal = DmaTerminal(self);
         let mut guarded = DmaGuard { gate: self, inner: r, denied: false, authorized };
         let pending = start_selective(&mut guarded, direction);
-        if guarded.denied || !guarded.reserve() { return Err(Error::Readback); }
-        Ok(AdmittedDma { pending: pending?, guarded, terminal })
+        // Preserve terminal launch errors without consulting external authority again.
+        // A denied register access is always a readback failure.
+        if guarded.denied { return Err(Error::Readback); }
+        let pending = pending?;
+        if !guarded.reserve() { return Err(Error::Readback); }
+        Ok(AdmittedDma { pending, guarded, terminal })
     }
     // A gate is deliberately single-use, even on failure. Re-admission
     // requires an independent monitor-controlled hardware teardown.
@@ -561,6 +565,22 @@ mod tests{
         assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
             || panic!("abandoned admission consulted authority")), Err(Error::Busy)));
         assert_eq!(r.writes.len(), writes);
+    }
+
+    #[test]
+    fn split_dma_failed_identity_does_not_reconsult_authority() {
+        let gate = IrqGate::new();
+        let calls = core::cell::Cell::new(0);
+        let mut r = Fake::new();
+        r.id = 0;
+        assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource, || {
+            calls.set(calls.get() + 1);
+            assert_eq!(calls.get(), 1, "terminal identity failure consulted authority");
+            true
+        }), Err(Error::Identity)));
+        assert!(r.writes.is_empty());
+        assert_eq!(gate.software_outcome(), Some(false));
+        assert!(gate.software_quiescent());
     }
 
     #[test]
