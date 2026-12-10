@@ -662,11 +662,13 @@ fn dual_overlapping_commands(map:&memory::MemoryMap<'_>,topology:&pci_topology::
                 // each scratch remap; a Pending token alone is not authority.
                 let authorized = || pci_topology::verify_dual_pair(topology,bars,fixture_pci_read).is_ok()
                     && plan.verify(3,dual_read);
+                // A failed post-start observation must not authorize the peer command.
+                // Recheck after each command while the scratch lease is still held.
                 if !authorized(){return None;}
                 let x=fixture_mmio(map,bars[0],0x100000,|va|
-                    if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok()}else{None}).flatten()?;
+                    if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok().filter(|_|authorized())}else{None}).flatten()?;
                 let y=fixture_mmio(map,bars[1],0x100000,|va|
-                    if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok()}else{None}).flatten()?;
+                    if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok().filter(|_|authorized())}else{None}).flatten()?;
                 if fixture_mmio(map,bars[0],0x100000,|va|authorized() && x.running(&mut EduMmio(va)))!=Some(true){
                     return None;
                 }
