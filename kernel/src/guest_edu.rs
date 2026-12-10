@@ -111,12 +111,21 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
         core::ptr::write_volatile(pte,base|3|8|16|(1u64<<63));
         asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
     }
-    let result=op(va);
-    unsafe{
-        core::ptr::write_volatile(pte,0);
-        asm!("invlpg [{}]; mfence; wbinvd; mfence",in(reg)va,options(nostack,preserves_flags));
-        if core::ptr::read_volatile(pte)!=0{return None;}
+    // Keep teardown inside the exclusive scratch lease, including unwind paths.
+    // Local invalidation is not a remote TLB shootdown or DMA drain witness.
+    struct ScratchMapping { pte: *mut u64, va: usize }
+    impl Drop for ScratchMapping {
+        fn drop(&mut self) {
+            unsafe {
+                core::ptr::write_volatile(self.pte, 0);
+                asm!("invlpg [{}]; mfence; wbinvd; mfence",in(reg)self.va,options(nostack,preserves_flags));
+            }
+        }
     }
+    let mapping = ScratchMapping { pte, va };
+    let result=op(va);
+    drop(mapping);
+    if unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
     if !protections_ok(){return None;}
     Some(result)
 }
