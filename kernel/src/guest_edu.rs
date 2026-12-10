@@ -658,11 +658,16 @@ fn dual_overlapping_commands(map:&memory::MemoryMap<'_>,topology:&pci_topology::
         let enabled=pci_topology::enable_dual_pair(topology,bars,fixture_pci_read,fixture_pci_write).is_ok();
         let result=if enabled{
             (||{
+                // Revalidate both requester identities and the live plan before
+                // each scratch remap; a Pending token alone is not authority.
+                let authorized = || pci_topology::verify_dual_pair(topology,bars,fixture_pci_read).is_ok()
+                    && plan.verify(3,dual_read);
+                if !authorized(){return None;}
                 let x=fixture_mmio(map,bars[0],0x100000,|va|
-                    edu::start_selective(&mut EduMmio(va),dir).ok()).flatten()?;
+                    if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok()}else{None}).flatten()?;
                 let y=fixture_mmio(map,bars[1],0x100000,|va|
-                    edu::start_selective(&mut EduMmio(va),dir).ok()).flatten()?;
-                if fixture_mmio(map,bars[0],0x100000,|va|x.running(&mut EduMmio(va)))!=Some(true){
+                    if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok()}else{None}).flatten()?;
+                if fixture_mmio(map,bars[0],0x100000,|va|authorized() && x.running(&mut EduMmio(va)))!=Some(true){
                     return None;
                 }
                 // Refuse the normal context transition before any table writes
@@ -672,8 +677,8 @@ fn dual_overlapping_commands(map:&memory::MemoryMap<'_>,topology:&pci_topology::
                     pci_topology::verify_dual_pair(topology,bars,fixture_pci_read).is_err(){
                     return None;
                 }
-                if fixture_mmio(map,bars[0],0x100000,|va|x.finish(&mut EduMmio(va),EDU_BUDGET).is_ok())!=Some(true) ||
-                    fixture_mmio(map,bars[1],0x100000,|va|y.finish(&mut EduMmio(va),EDU_BUDGET).is_ok())!=Some(true){
+                if fixture_mmio(map,bars[0],0x100000,|va|authorized() && x.finish(&mut EduMmio(va),EDU_BUDGET).is_ok() && authorized())!=Some(true) ||
+                    fixture_mmio(map,bars[1],0x100000,|va|authorized() && y.finish(&mut EduMmio(va),EDU_BUDGET).is_ok() && authorized())!=Some(true){
                     return None;
                 }
                 Some(())
