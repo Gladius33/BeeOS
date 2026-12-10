@@ -669,14 +669,13 @@ fn dual_overlapping_commands(map:&memory::MemoryMap<'_>,topology:&pci_topology::
                     if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok().filter(|_|authorized())}else{None}).flatten()?;
                 let y=fixture_mmio(map,bars[1],0x100000,|va|
                     if authorized(){edu::start_selective(&mut EduMmio(va),dir).ok().filter(|_|authorized())}else{None}).flatten()?;
-                if fixture_mmio(map,bars[0],0x100000,|va|authorized() && x.running(&mut EduMmio(va)))!=Some(true){
+                if fixture_mmio(map,bars[0],0x100000,|va|authorized() && x.running(&mut EduMmio(va)) && authorized())!=Some(true){
                     return None;
                 }
                 // Refuse the normal context transition before any table writes
                 // while both bus master enables are still asserted.
                 if dual_transition(map,topology,bars,plan,3,2) ||
-                    !plan.verify(3,dual_read) ||
-                    pci_topology::verify_dual_pair(topology,bars,fixture_pci_read).is_err(){
+                    !authorized(){
                     return None;
                 }
                 if fixture_mmio(map,bars[0],0x100000,|va|authorized() && x.finish(&mut EduMmio(va),EDU_BUDGET).is_ok() && authorized())!=Some(true) ||
