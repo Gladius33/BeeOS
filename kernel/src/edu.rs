@@ -759,7 +759,7 @@ mod tests{
     }
 
     #[test]
-    fn dma_failed_identity_still_rechecks_authority_before_terminal_outcome() {
+    fn dma_failed_identity_preserves_terminal_error_and_consumes_gate() {
         let gate = IrqGate::new();
         let mut r = Fake::new();
         r.id = 0;
@@ -767,11 +767,13 @@ mod tests{
         assert_eq!(gate.dma_selective_authorized(&mut r, Direction::LoadSource, 1, || {
             checks += 1;
             checks == 1
-        }), Err(Error::Readback));
-        assert_eq!(checks, 2);
+        }), Err(Error::Identity));
+        assert_eq!(checks, 1);
         assert!(r.writes.is_empty());
-        assert!(gate.revoked_software_quiescent());
-        assert_eq!(gate.software_outcome(), None);
+        assert!(gate.software_quiescent());
+        assert_eq!(gate.software_outcome(), Some(false));
+        assert_eq!(gate.dma_selective_authorized(&mut r, Direction::LoadSource, 1,
+            || panic!("terminal admission reopened")), Err(Error::Busy));
     }
 
     #[test]
