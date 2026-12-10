@@ -221,6 +221,42 @@ pub(crate) struct IrqGate {
     state: core::sync::atomic::AtomicU8,
     quarantine_claimed: core::sync::atomic::AtomicBool,
 }
+use core::sync::atomic::Ordering;
+struct DmaGuard<'a, R, F> { gate: &'a IrqGate, inner: &'a mut R, denied: bool, authorized: F }
+impl<R, F: FnMut() -> bool> DmaGuard<'_, R, F> {
+    fn reserve(&mut self) -> bool {
+        if self.denied || self.gate.state.load(Ordering::Acquire) != 1 { return false; }
+        if !(self.authorized)() { self.gate.revoke(); return false; }
+        self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+impl<R: Registers, F: FnMut() -> bool> Registers for DmaGuard<'_, R, F> {
+    fn read32(&mut self, o: usize) -> u32 {
+        if self.reserve() {
+            self.inner.read32(o)
+        } else { self.denied = true; u32::MAX }
+    }
+    fn read64(&mut self, o: usize) -> u64 {
+        if self.reserve() {
+            self.inner.read64(o)
+        } else { self.denied = true; u64::MAX }
+    }
+    fn write64(&mut self, o: usize, v: u64) {
+        if self.reserve() {
+            self.inner.write64(o, v);
+        } else { self.denied = true; }
+    }
+}
+struct DmaTerminal<'a>(&'a IrqGate);
+impl Drop for DmaTerminal<'_> {
+    fn drop(&mut self) {
+        let s = &self.0.state;
+        if s.compare_exchange(1, 5, Ordering::AcqRel, Ordering::Acquire) == Err(3) {
+            let _ = s.compare_exchange(3, 6, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+}
+
 #[allow(dead_code)]
 impl IrqGate {
     pub(crate) const fn new() -> Self {
@@ -266,42 +302,8 @@ impl IrqGate {
         if budget == 0 { return Err(Error::Timeout); }
         self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Busy)?;
-        struct Guard<'a, R, F> { gate: &'a IrqGate, inner: &'a mut R, denied: bool, authorized: F }
-        impl<R, F: FnMut() -> bool> Guard<'_, R, F> {
-            fn reserve(&mut self) -> bool {
-                if self.denied || self.gate.state.load(Ordering::Acquire) != 1 { return false; }
-                if !(self.authorized)() { self.gate.revoke(); return false; }
-                self.gate.state.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
-            }
-        }
-        impl<R: Registers, F: FnMut() -> bool> Registers for Guard<'_, R, F> {
-            fn read32(&mut self, o: usize) -> u32 {
-                if self.reserve() {
-                    self.inner.read32(o)
-                } else { self.denied = true; u32::MAX }
-            }
-            fn read64(&mut self, o: usize) -> u64 {
-                if self.reserve() {
-                    self.inner.read64(o)
-                } else { self.denied = true; u64::MAX }
-            }
-            fn write64(&mut self, o: usize, v: u64) {
-                if self.reserve() {
-                    self.inner.write64(o, v);
-                } else { self.denied = true; }
-            }
-        }
-        struct Terminal<'a>(&'a IrqGate);
-        impl Drop for Terminal<'_> {
-            fn drop(&mut self) {
-                let s = &self.0.state;
-                if s.compare_exchange(1, 5, Ordering::AcqRel, Ordering::Acquire) == Err(3) {
-                    let _ = s.compare_exchange(3, 6, Ordering::AcqRel, Ordering::Acquire);
-                }
-            }
-        }
-        let _terminal = Terminal(self);
-        let mut guarded = Guard { gate: self, inner: r, denied: false, authorized: &mut authorized };
+        let _terminal = DmaTerminal(self);
+        let mut guarded = DmaGuard { gate: self, inner: r, denied: false, authorized: &mut authorized };
         let result = transfer_selective(&mut guarded, direction, budget);
         let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
         match self.state.compare_exchange(1, if result.is_ok() {4} else {5},
@@ -309,6 +311,19 @@ impl IrqGate {
             Ok(_) => result,
             Err(_) => Err(Error::Readback),
         }
+    }
+    // Hold the same single-use admission across start and completion.
+    // The returned token retains the exclusive software register borrow.
+    pub(crate) fn start_dma_authorized<'a, R: Registers, F: FnMut() -> bool>(
+        &'a self, r: &'a mut R, direction: Direction, authorized: F,
+    ) -> Result<AdmittedDma<'a, R, F>, Error> {
+        self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Busy)?;
+        let terminal = DmaTerminal(self);
+        let mut guarded = DmaGuard { gate: self, inner: r, denied: false, authorized };
+        let pending = start_selective(&mut guarded, direction);
+        if guarded.denied || !guarded.reserve() { return Err(Error::Readback); }
+        Ok(AdmittedDma { pending: pending?, guarded, terminal })
     }
     // A gate is deliberately single-use, even on failure. Re-admission
     // requires an independent monitor-controlled hardware teardown.
@@ -445,8 +460,50 @@ impl IrqGate {
         Err(Error::Timeout)
     }
 }
+// Dropping the token closes software admission, never proves hardware drain.
+#[allow(dead_code)]
+pub(crate) struct AdmittedDma<'a, R, F> {
+    pending: Pending,
+    guarded: DmaGuard<'a, R, F>,
+    terminal: DmaTerminal<'a>,
+}
+#[allow(dead_code)]
+impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
+    pub(crate) fn finish(self, budget: u32) -> Result<(), Error> {
+        let Self { pending, mut guarded, terminal } = self;
+        let result = pending.finish(&mut guarded, budget);
+        let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
+        match terminal.0.state.compare_exchange(1, if result.is_ok() {4} else {5},
+            Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => result,
+            Err(_) => Err(Error::Readback),
+        }
+    }
+}
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn split_dma_admission_is_sticky_on_drop_and_revoke() {
+        for revoke in [false, true] {
+            let gate = IrqGate::new();
+            let mut r = Fake::new();
+            r.mode = 1;
+            let token = gate.start_dma_authorized(&mut r, Direction::LoadSource, || true).unwrap();
+            assert!(gate.admission_consumed());
+            assert!(!gate.software_quiescent());
+            if revoke {
+                assert!(!gate.revoke());
+                assert_eq!(token.finish(1), Err(Error::Readback));
+                assert!(gate.revoked_software_quiescent());
+            } else {
+                drop(token);
+                assert_eq!(gate.software_outcome(), Some(false));
+            }
+            assert!(gate.software_quiescent());
+            assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource, || true), Err(Error::Busy)));
+        }
+    }
+
     #[test]
     fn dma_completion_rejects_identity_loss_during_descriptor_readback() {
         struct Drift { inner: Fake, armed: bool, lost: bool }
