@@ -481,7 +481,11 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
         } else {
             pending.finish(&mut guarded, budget)
         };
-        let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
+        // A failed completion cannot become successful; do not consult external
+        // authority again on a terminal error (including a zero polling budget).
+        let result = if result.is_ok() && (guarded.denied || !guarded.reserve()) {
+            Err(Error::Readback)
+        } else { result };
         match terminal.0.state.compare_exchange(1, if result.is_ok() {4} else {5},
             Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => result,
@@ -557,6 +561,22 @@ mod tests{
         assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
             || panic!("abandoned admission consulted authority")), Err(Error::Busy)));
         assert_eq!(r.writes.len(), writes);
+    }
+
+    #[test]
+    fn split_dma_zero_budget_does_not_consult_authority() {
+        let gate = IrqGate::new();
+        let forbidden = core::cell::Cell::new(false);
+        let mut r = Fake::new();
+        r.mode = 1;
+        let token = gate.start_dma_authorized(&mut r, Direction::LoadSource, || {
+            assert!(!forbidden.get(), "zero budget consulted authority");
+            true
+        }).unwrap();
+        forbidden.set(true);
+        assert_eq!(token.finish(0), Err(Error::Timeout));
+        assert_eq!(gate.software_outcome(), Some(false));
+        assert!(gate.software_quiescent());
     }
 
     #[test]
