@@ -458,6 +458,16 @@ pub(crate) struct AdmittedDma<'a, R, F> {
 }
 #[allow(dead_code)]
 impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
+    // Observe an active command under the same admission. A failed witness
+    // permanently revokes the token; it is not evidence of hardware drain.
+    pub(crate) fn running(&mut self) -> bool {
+        let active = self.pending.running(&mut self.guarded);
+        if !active || self.guarded.denied || !self.guarded.reserve() {
+            self.guarded.gate.revoke();
+            return false;
+        }
+        true
+    }
     pub(crate) fn finish(self, budget: u32) -> Result<(), Error> {
         let Self { pending, mut guarded, terminal } = self;
         // A zero polling budget cannot certify completion or permit MMIO.
@@ -474,6 +484,25 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn split_dma_active_observation_revokes_on_authority_loss() {
+        let gate = IrqGate::new();
+        let authority = core::cell::Cell::new(true);
+        let mut r = Fake::new();
+        r.mode = 1;
+        let mut token = gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || authority.get()).unwrap();
+        assert!(token.running());
+        authority.set(false);
+        assert!(!token.running());
+        authority.set(true);
+        assert!(!token.running());
+        assert_eq!(token.finish(1), Err(Error::Readback));
+        assert!(gate.revoked_software_quiescent());
+        assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || panic!("revoked admission consulted authority")), Err(Error::Busy)));
+    }
+
     #[test]
     fn split_dma_zero_budget_consumes_admission() {
         let gate = IrqGate::new();
