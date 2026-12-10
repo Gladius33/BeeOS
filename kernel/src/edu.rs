@@ -476,7 +476,9 @@ impl<R: Registers, F: FnMut() -> bool> AdmittedDma<'_, R, F> {
     pub(crate) fn finish(self, budget: u32) -> Result<(), Error> {
         let Self { pending, mut guarded, terminal } = self;
         // A zero polling budget cannot certify completion or permit MMIO.
-        let result = if budget == 0 { Err(Error::Timeout) } else {
+        let result = if budget == 0 { Err(Error::Timeout) } else if !guarded.reserve() {
+            Err(Error::Readback)
+        } else {
             pending.finish(&mut guarded, budget)
         };
         let result = if guarded.denied || !guarded.reserve() { Err(Error::Readback) } else { result };
@@ -539,6 +541,22 @@ mod tests{
         assert!(gate.revoked_software_quiescent());
         assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
             || panic!("revoked admission consulted authority")), Err(Error::Busy)));
+    }
+
+    #[test]
+    fn split_dma_abandoned_token_never_reopens_admission() {
+        let gate = IrqGate::new();
+        let mut r = Fake::new();
+        r.mode = 1;
+        let token = gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || true).unwrap();
+        drop(token);
+        assert!(gate.software_quiescent());
+        assert_ne!(gate.software_outcome(), Some(true));
+        let writes = r.writes.len();
+        assert!(matches!(gate.start_dma_authorized(&mut r, Direction::LoadSource,
+            || panic!("abandoned admission consulted authority")), Err(Error::Busy)));
+        assert_eq!(r.writes.len(), writes);
     }
 
     #[test]
