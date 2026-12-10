@@ -106,7 +106,11 @@ impl Pending{
             if !self.same(r){return Err(Error::Readback);}
             // Completion during readback is permitted, but command drift is not.
             let observed=r.read64(CMD);
-            if observed!=self.dir && observed!=(RUN|self.dir){return Err(Error::Readback);}
+            if observed==self.dir {
+                // A completion observed on the last poll still needs a stable witness.
+                return if self.same(r) && r.read64(CMD)==self.dir{Ok(())}else{Err(Error::Readback)};
+            }
+            if observed!=(RUN|self.dir){return Err(Error::Readback);}
             core::hint::spin_loop();
         }
         Err(Error::Timeout)
@@ -1605,6 +1609,36 @@ mod tests{
         let mut r=Drift{inner:f};
         assert_eq!(p.finish(&mut r,1),Err(Error::Readback));
         assert_eq!(r.inner.writes.len(),writes);
+    }
+    #[test]
+    fn pending_accepts_completion_on_last_poll() {
+        struct Complete { inner: Fake, restart: bool, counts: u32 }
+        impl Registers for Complete {
+            fn read32(&mut self, offset: usize) -> u32 { self.inner.read32(offset) }
+            fn read64(&mut self, offset: usize) -> u64 {
+                if offset == COUNT {
+                    self.counts += 1;
+                    if self.counts == 1 {
+                        self.inner.values[(CMD-SRC)/8] = 0;
+                    } else if self.restart {
+                        self.inner.values[(CMD-SRC)/8] = RUN;
+                    }
+                }
+                self.inner.read64(offset)
+            }
+            fn write64(&mut self, offset: usize, value: u64) {
+                self.inner.write64(offset, value);
+            }
+        }
+        for restart in [false, true] {
+            let mut f = Fake::new();
+            f.mode = 1;
+            let p = start_selective(&mut f, Direction::LoadSource).unwrap();
+            let writes = f.writes.len();
+            let mut r = Complete { inner: f, restart, counts: 0 };
+            assert_eq!(p.finish(&mut r, 1), if restart { Err(Error::Readback) } else { Ok(()) });
+            assert_eq!(r.inner.writes.len(), writes);
+        }
     }
     #[test]
     fn pending_rejects_descriptor_drift_while_run_is_active() {
