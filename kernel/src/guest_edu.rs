@@ -131,8 +131,12 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
         return None;
     }
     let result=op(va);
+    // Reject leaf drift during the callback as well as before exposure.
+    // This is a local readback witness, not a remote shootdown guarantee.
+    let intact = unsafe { core::ptr::read_volatile(pte) }
+        & !((1u64 << 5) | (1u64 << 6)) == expected;
     drop(mapping);
-    if unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
+    if !intact || unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
     if !protections_ok(){return None;}
     Some(result)
 }
