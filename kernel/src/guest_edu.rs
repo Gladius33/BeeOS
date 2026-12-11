@@ -79,8 +79,18 @@ fn fixture_pci_scope<T>(op:impl FnOnce()->T)->Option<T>{
             unsafe { asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") self.0, options(nostack,preserves_flags)); }
         }
     }
-    let _restore = RestoreCf8(saved);
-    Some(op())
+    let restore = RestoreCf8(saved);
+    let result = op();
+    // Contain a callback contract violation before restoring the shared selector.
+    let callback_flags: u64;
+    unsafe { asm!("pushfq; pop {}; cli", out(reg) callback_flags); }
+    drop(restore);
+    let observed: u32;
+    unsafe { asm!("in eax, dx", in("dx") 0xcf8u16, out("eax") observed, options(nostack,preserves_flags)); }
+    if callback_flags & (1 << 9) != 0 || observed != saved {
+        return None;
+    }
+    Some(result)
 }
 fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(usize)->T)->Option<T>{
     if !matches!(unsafe{bee_vtd_fixture()},1|2) || !protections_ok() || base&4095!=0 ||
