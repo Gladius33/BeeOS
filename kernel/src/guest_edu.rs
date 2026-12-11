@@ -125,7 +125,11 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
     let pte=core::ptr::addr_of_mut!(scratch_pt).cast::<u64>();
     let va=0x200000usize;
     unsafe{
-        if core::ptr::read_volatile(pte)!=0{return None;}
+        if core::ptr::read_volatile(pte)!=0{
+            // An occupied scratch leaf without an owner is not safe to reuse.
+            core::mem::forget(_release_mmio);
+            return None;
+        }
         asm!("mfence; wbinvd; mfence",options(nostack,preserves_flags));
         core::ptr::write_volatile(pte,base|3|8|16|(1u64<<63));
         asm!("invlpg [{}]",in(reg)va,options(nostack,preserves_flags));
@@ -149,6 +153,11 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
     // must still match the requested mapping.
     let expected = base | 3 | 8 | 16 | (1u64 << 63);
     if unsafe { core::ptr::read_volatile(pte) } & !((1u64 << 5) | (1u64 << 6)) != expected {
+        drop(mapping);
+        // Failed publication must not bypass the teardown quarantine policy.
+        if unsafe { core::ptr::read_volatile(pte) } != 0 {
+            core::mem::forget(_release_mmio);
+        }
         return None;
     }
     let result=op(va);
