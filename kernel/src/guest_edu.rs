@@ -123,6 +123,13 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
         }
     }
     let mapping = ScratchMapping { pte, va };
+    // Verify the installed leaf before exposing the MMIO address. Ignore only
+    // hardware-managed accessed/dirty bits; all address and permission bits
+    // must still match the requested mapping.
+    let expected = base | 3 | 8 | 16 | (1u64 << 63);
+    if unsafe { core::ptr::read_volatile(pte) } & !((1u64 << 5) | (1u64 << 6)) != expected {
+        return None;
+    }
     let result=op(va);
     drop(mapping);
     if unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
