@@ -88,7 +88,13 @@ fn fixture_pci_scope<T>(op:impl FnOnce()->T)->Option<T>{
     drop(restore);
     let observed: u32;
     unsafe { asm!("in eax, dx", in("dx") 0xcf8u16, out("eax") observed, options(nostack,preserves_flags)); }
-    if callback_flags & (1 << 9) != 0 || observed != saved {
+    if observed != saved {
+        // A failed selector restoration leaves shared configuration state untrusted.
+        // Retain the lease permanently rather than admitting another transaction.
+        core::mem::forget(_release);
+        return None;
+    }
+    if callback_flags & (1 << 9) != 0 {
         return None;
     }
     Some(result)
@@ -155,8 +161,12 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
     let intact = unsafe { core::ptr::read_volatile(pte) }
         & !((1u64 << 5) | (1u64 << 6)) == expected;
     drop(mapping);
-    if callback_flags & (1 << 9) != 0 || !intact ||
-        unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
+    if unsafe { core::ptr::read_volatile(pte) } != 0 {
+        // A failed teardown must not permit reuse of the scratch lease.
+        core::mem::forget(_release_mmio);
+        return None;
+    }
+    if callback_flags & (1 << 9) != 0 || !intact { return None; }
     // The callback must not leave maskable interrupts enabled while the
     // shared fixture lease is being released.
     let final_flags: u64;
