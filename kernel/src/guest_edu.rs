@@ -76,7 +76,8 @@ fn fixture_pci_scope<T>(op:impl FnOnce()->T)->Option<T>{
     struct RestoreCf8(u32);
     impl Drop for RestoreCf8 {
         fn drop(&mut self) {
-            unsafe { asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") self.0, options(nostack,preserves_flags)); }
+            // Restore under the same local interrupt exclusion as the normal path.
+            unsafe { asm!("cli; out dx, eax", in("dx") 0xcf8u16, in("eax") self.0, options(nostack)); }
         }
     }
     let restore = RestoreCf8(saved);
