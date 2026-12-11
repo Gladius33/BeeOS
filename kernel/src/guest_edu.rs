@@ -92,6 +92,8 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
     if flags&(1<<9)!=0 || unsafe{core::arch::x86_64::__cpuid(1)}.edx&(1<<16)==0{return None;}
     let pat:u32;
     unsafe{asm!("rdmsr",in("ecx")0x277u32,out("eax")pat,out("edx")_,options(nomem,nostack));}
+    // PCD|PWT selects PAT entry 3 with the leaf PAT bit clear.
+    // Require the complete entry to encode UC, not merely a cacheable type.
     if pat>>24!=0{return None;}
     // Serialize the shared scratch mapping across CPUs and reject re-entry.
     // This is a software fixture lock, not a hardware DMA drain witness.
@@ -137,6 +139,11 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
         & !((1u64 << 5) | (1u64 << 6)) == expected;
     drop(mapping);
     if !intact || unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
+    // The callback must not leave maskable interrupts enabled while the
+    // shared fixture lease is being released.
+    let final_flags: u64;
+    unsafe { asm!("pushfq; pop {}", out(reg) final_flags, options(preserves_flags)); }
+    if final_flags & (1 << 9) != 0 { return None; }
     if !protections_ok(){return None;}
     Some(result)
 }
