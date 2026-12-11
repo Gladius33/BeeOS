@@ -226,6 +226,12 @@ pub(crate) trait MsiConfig {
 #[allow(dead_code)]
 impl MsiCapability {
     pub(crate) fn discover(c:&mut impl MsiConfig,identity:u32)->Result<Self,MsiStageError>{
+        Self::discover_with_enable(c,identity,false)
+    }
+    // Exact register offset for a separately authorized configuration adapter.
+    pub(crate) fn control_offset(&self)->u8 { self.offset + 2 }
+    // Read-only capability walk for the exact expected enable state.
+    pub(crate) fn discover_with_enable(c:&mut impl MsiConfig,identity:u32,enabled:bool)->Result<Self,MsiStageError>{
         if identity as u16==0 || identity as u16==0xffff || c.read(0)!=Some(identity){
             return Err(MsiStageError::Identity);}
         let cmd=c.read(4).ok_or(MsiStageError::Io)?;
@@ -234,12 +240,18 @@ impl MsiCapability {
             header==u32::MAX || (header>>16)&0x7f!=0{return Err(MsiStageError::State);}
         let cap_root=c.read(0x34).ok_or(MsiStageError::Io)?;
         let mut p=(cap_root&0xff) as u8;
-        let mut seen=[false;64];let mut used=[false;64];let mut found=None;
+        let mut seen=[false;64];let mut used=[false;64];let mut found=None;let mut selected_header=0u32;
         for _ in 0..48{
             if p==0{
                 if c.read(0)!=Some(identity) || c.read(4)!=Some(cmd){return Err(MsiStageError::Identity);}
                 if c.read(12)!=Some(header) || c.read(0x34)!=Some(cap_root){return Err(MsiStageError::Capability);}
-                return found.ok_or(MsiStageError::Capability);
+                let cap: Self=found.ok_or(MsiStageError::Capability)?;
+                // Recheck the selected capability after walking the remaining list.
+                let final_header=c.read(cap.offset).ok_or(MsiStageError::Io)?;
+                if final_header!=selected_header || (final_header>>16) as u16!=(cap.control|u16::from(enabled)){
+                    return Err(MsiStageError::State);
+                }
+                return Ok(cap);
             }
             if !(0x40..=0xfc).contains(&p)||p&3!=0{return Err(MsiStageError::Capability);}
             let index=usize::from(p/4);
@@ -253,12 +265,13 @@ impl MsiCapability {
                     let ctrl=(h>>16) as u16;
                     // Disabled, MME=0, no per-vector masking or extended
                     // message data, only standard 32/64-bit layouts.
-                    if ctrl&!0x008e!=0 || ((ctrl>>1)&7)>5{return Err(MsiStageError::State);}
+                    if (ctrl&1!=0)!=enabled || ctrl&!0x008f!=0 || ((ctrl>>1)&7)>5{return Err(MsiStageError::State);}
                     let wide=ctrl&0x80!=0;let count=if wide{4}else{3};
                     if index+count>64 || (index+1..index+count).any(|i|seen[i]||used[i]){
                         return Err(MsiStageError::Capability);}
                     for i in index+1..index+count{used[i]=true;}
-                    found=Some(Self{offset:p,wide,control:ctrl});
+                    found=Some(Self{offset:p,wide,control:ctrl&!1});
+                    selected_header=h;
                 },
                 0x11=>return Err(MsiStageError::Capability), // MSI-X unsupported
                 _=>{}, // Other capabilities are not configured here.
@@ -266,6 +279,22 @@ impl MsiCapability {
             p=(h>>8) as u8;
         }
         Err(MsiStageError::Capability)
+    }
+    // Read-only witness for the staged route before live IRTE publication.
+    pub(crate) fn verify_staged(self,c:&mut impl MsiConfig,identity:u32,msg:RemapMsi,
+        mut owned:impl FnMut()->bool)->Result<(),MsiStageError>{
+        let (addr,data)=msg.words();
+        let o=self.offset;
+        let d=o+if self.wide{12}else{8};
+        if addr>>32!=0 || !owned() || Self::discover(c,identity)?!=self {
+            return Err(MsiStageError::State);
+        }
+        if c.read(o+4)!=Some(addr as u32) || (self.wide && c.read(o+8)!=Some(0)) ||
+            c.read(d).map(|v|v as u16)!=Some(data) ||
+            Self::discover(c,identity)?!=self || !owned(){
+            return Err(MsiStageError::Readback);
+        }
+        Ok(())
     }
     pub(crate) fn stage(self,c:&mut impl MsiConfig,identity:u32,msg:RemapMsi,
         mut masked_and_owned:impl FnMut()->bool)->Result<(),MsiStageError>{
@@ -297,11 +326,58 @@ impl MsiCapability {
 // No live caller yet. A failed transition quarantines the owner.
 // Route admission and endpoint quiescence are independently verified.
 #[allow(dead_code)]
-pub(crate) struct MsiArming{attempted:bool,armed:bool}
+pub(crate) struct MsiArming{attempted:bool,armed:bool,write_may_have_enabled:bool}
 #[allow(dead_code)]
 impl MsiArming{
-    pub(crate) const fn new()->Self{Self{attempted:false,armed:false}}
+    pub(crate) const fn new()->Self{Self{attempted:false,armed:false,write_may_have_enabled:false}}
     pub(crate) fn armed(&self)->bool{self.armed}
+    // Disable only the exact previously staged capability. This is a
+    // containment witness, not a drain or resource reuse certificate.
+    pub(crate) fn disable_exposed(&self, c: &mut impl MsiConfig, identity: u32,
+        cap: MsiCapability, mut monitor_owned: impl FnMut() -> bool)
+        -> Result<(), MsiStageError> {
+        if !self.write_may_have_enabled || !monitor_owned() {
+            return Err(MsiStageError::State);
+        }
+        let o = cap.offset;
+        let header = c.read(o).ok_or(MsiStageError::Io)?;
+        if c.read(0) != Some(identity) || header as u8 != 5 ||
+            MsiCapability::discover_with_enable(c, identity, header & (1 << 16) != 0) != Ok(cap) ||
+            (header >> 16) as u16 & !1 != cap.control ||
+            c.read(o) != Some(header) || !monitor_owned() {
+            return Err(MsiStageError::State);
+        }
+        // The ownership callback may itself observe a concurrent transition.
+        // Recheck the exact target after it returns, then recheck authority.
+        if c.read(0) != Some(identity) || c.read(o) != Some(header) ||
+            MsiCapability::discover_with_enable(c, identity, header & (1 << 16) != 0) != Ok(cap) ||
+            !monitor_owned() {
+            return Err(MsiStageError::State);
+        }
+        // The last authority observation may have changed the target itself.
+        // This is a conservative witness; the monitor must still serialize access.
+        if c.read(0) != Some(identity) || c.read(o) != Some(header) ||
+            MsiCapability::discover_with_enable(c, identity, header & (1 << 16) != 0) != Ok(cap) {
+            return Err(MsiStageError::State);
+        }
+        if header & (1 << 16) != 0 && !c.write16(o + 2, cap.control) {
+            return Err(MsiStageError::Io);
+        }
+        if c.read(o) != Some(header & !(1 << 16)) ||
+            c.read(0) != Some(identity) ||
+            MsiCapability::discover(c, identity) != Ok(cap) || !monitor_owned() {
+            return Err(MsiStageError::Readback);
+        }
+        // A final ownership observation can invalidate the readback witness.
+        if c.read(o) != Some(header & !(1 << 16)) ||
+            c.read(0) != Some(identity) ||
+            MsiCapability::discover(c, identity) != Ok(cap) {
+            return Err(MsiStageError::Readback);
+        }
+        Ok(())
+    }
+    // Sticky conservative witness: even a failed bus write may have taken effect.
+    pub(crate) fn requires_quarantine(&self)->bool{self.write_may_have_enabled}
     pub(crate) fn arm(&mut self,c:&mut impl MsiConfig,identity:u32,cap:MsiCapability,msg:RemapMsi,
         mut admitted_and_quiescent:impl FnMut()->bool)->Result<(),MsiStageError>{
         if self.attempted{return Err(MsiStageError::State);}self.attempted=true;
@@ -312,14 +388,39 @@ impl MsiArming{
             c.read(d).map(|v|v as u16)!=Some(data){return Err(MsiStageError::State);}
         let header=c.read(o).ok_or(MsiStageError::Io)?;
         if header>>16!=u32::from(cap.control)||header as u8!=5||
-            !admitted_and_quiescent()||c.read(0)!=Some(identity)||c.read(o)!=Some(header){
+            !admitted_and_quiescent()||c.read(0)!=Some(identity)||c.read(o)!=Some(header)||
+            !admitted_and_quiescent(){
             return Err(MsiStageError::State);
         }
+        // Recheck the staged payload after the final identity/header reads.
+        // A changed message must never be enabled merely because its header
+        // is stable. This is a witness, not an atomic hardware exclusion.
+        if c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
+            return Err(MsiStageError::State);
+        }
+        // Revalidate the complete staged target after the final admission callback.
+        // This is a conservative witness, not a substitute for monitor exclusion.
+        if c.read(0)!=Some(identity)||c.read(o)!=Some(header)||
+            MsiCapability::discover(c,identity)!=Ok(cap)||
+            c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data){return Err(MsiStageError::State);}
         // Only the upper halfword of the capability header is writable here.
+        self.write_may_have_enabled = true;
         if !c.write16(o+2,cap.control|1){return Err(MsiStageError::Io);}
+        // A failed post-write witness does not prove that MSI is disabled.
+        // The caller must quarantine the endpoint before any reuse.
         if c.read(o)!=Some(header|(1<<16))||c.read(0)!=Some(identity)||
+            MsiCapability::discover_with_enable(c,identity,true)!=Ok(cap)||
             c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
             c.read(d).map(|v|v as u16)!=Some(data)||!admitted_and_quiescent(){
+            return Err(MsiStageError::Readback);
+        }
+        // The post-write authority observation may invalidate the payload witness.
+        if c.read(o)!=Some(header|(1<<16))||c.read(0)!=Some(identity)||
+            MsiCapability::discover_with_enable(c,identity,true)!=Ok(cap)||
+            c.read(o+4)!=Some(addr as u32)||(cap.wide&&c.read(o+8)!=Some(0))||
+            c.read(d).map(|v|v as u16)!=Some(data){
             return Err(MsiStageError::Readback);
         }
         self.armed=true;Ok(())
@@ -328,6 +429,345 @@ impl MsiArming{
 #[cfg(test)]
 mod msi_stage_tests{
     use super::*;
+    #[test]
+    fn arming_rejects_authority_loss_at_last_header_read() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, allowed: &'a Cell<bool>, headers: usize }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x40 {
+                    self.headers += 1;
+                    if self.headers == 3 { self.allowed.set(false); }
+                }
+                v
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unauthorized arm") }
+        }
+        let mut f = Fake::new(false);
+        let cap = MsiCapability::discover(&mut f, ID).unwrap();
+        let msg = RemapMsi::new(1,256,1,0x20,0x20).unwrap();
+        cap.stage(&mut f, ID, msg, || true).unwrap();
+        let allowed = Cell::new(true);
+        let mut drift = Drift { inner: f, allowed: &allowed, headers: 0 };
+        let mut arm = MsiArming::new();
+        assert_eq!(arm.arm(&mut drift, ID, cap, msg, || allowed.get()), Err(MsiStageError::State));
+        assert_eq!(drift.headers, 3);
+        assert!(!arm.armed());
+        assert!(!arm.requires_quarantine());
+    }
+
+    #[test]
+    fn arming_rejects_payload_drift_in_final_admission() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, changed: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x44 && self.changed.get() { v.map(|x| x ^ 4) } else { v }
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unexpected enable") }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let changed = Cell::new(false);
+            let mut drift = Drift { inner: f, changed: &changed };
+            let mut arm = MsiArming::new();
+            let mut checks = 0;
+            assert_eq!(arm.arm(&mut drift, ID, cap, msg(), || {
+                checks += 1;
+                if checks == 4 { changed.set(true); }
+                true
+            }), Err(MsiStageError::State));
+            assert!(changed.get());
+            assert!(!arm.armed());
+            assert!(!arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn arming_post_write_callback_payload_drift_requires_quarantine() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, changed: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x44 && self.changed.get() { v.map(|x| x ^ 4) } else { v }
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, o: u8, v: u16) -> bool { self.inner.write16(o, v) }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            f.writes.clear();
+            let changed = Cell::new(false);
+            let mut bus = Drift { inner: f, changed: &changed };
+            let mut arm = MsiArming::new();
+            let mut checks = 0;
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || {
+                checks += 1;
+                if checks == 5 { changed.set(true); }
+                true
+            }), Err(MsiStageError::Readback));
+            assert!(changed.get());
+            assert!(!arm.armed());
+            assert!(arm.requires_quarantine());
+            assert_eq!(bus.inner.writes.len(), 1);
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
+        }
+    }
+
+    #[test]
+    fn arming_failed_post_write_witness_consumes_attempt() {
+        let mut f = Fake::new(false);
+        let cap = MsiCapability::discover(&mut f, ID).unwrap();
+        cap.stage(&mut f, ID, msg(), || true).unwrap();
+        f.writes.clear();
+        let mut arm = MsiArming::new();
+        let mut checks = 0;
+        assert_eq!(arm.arm(&mut f, ID, cap, msg(), || {
+            checks += 1;
+            checks < 5
+        }), Err(MsiStageError::Readback));
+        assert!(!arm.armed());
+        assert_eq!(f.writes.len(), 1);
+        assert!(arm.requires_quarantine());
+        assert_ne!(f.r[0x40/4] & (1 << 16), 0);
+        assert_eq!(arm.arm(&mut f, ID, cap, msg(), || true), Err(MsiStageError::State));
+        assert_eq!(f.writes.len(), 1);
+    }
+
+    #[test]
+    fn capability_walk_rejects_terminal_link_drift() {
+        struct LinkDrift { inner: Fake, reads: usize }
+        impl MsiConfig for LinkDrift {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let value = self.inner.read(o)?;
+                if o == 0x40 {
+                    self.reads += 1;
+                    if self.reads >= 2 { return Some(value ^ (0x80 << 8)); }
+                }
+                Some(value)
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unexpected write") }
+        }
+        for wide in [false, true] {
+            for enabled in [false, true] {
+                let mut inner = Fake::new(wide);
+                if enabled { inner.r[0x40/4] |= 1 << 16; }
+                let mut f = LinkDrift { inner, reads: 0 };
+                assert!(MsiCapability::discover_with_enable(&mut f, ID, enabled).is_err());
+                assert!(f.reads >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn enabled_capability_walk_rejects_wrong_state_and_root() {
+        for wide in [false,true] {
+            let mut f=Fake::new(wide);
+            let cap=MsiCapability::discover(&mut f,ID).unwrap();
+            cap.stage(&mut f,ID,msg(),||true).unwrap();
+            assert!(MsiCapability::discover_with_enable(&mut f,ID,true).is_err());
+            let mut arm=MsiArming::new();
+            arm.arm(&mut f,ID,cap,msg(),||true).unwrap();
+            assert_eq!(MsiCapability::discover_with_enable(&mut f,ID,true),Ok(cap));
+            assert!(MsiCapability::discover(&mut f,ID).is_err());
+            f.r[0x34/4]=0;
+            assert!(MsiCapability::discover_with_enable(&mut f,ID,true).is_err());
+        }
+    }
+
+    #[test]
+    fn exposed_msi_disable_requires_monitor_and_retains_exposure() {
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            assert_eq!(arm.disable_exposed(&mut f, ID, cap, || false),
+                Err(MsiStageError::State));
+            assert!(f.writes.is_empty());
+            arm.disable_exposed(&mut f, ID, cap, || true).unwrap();
+            assert_eq!(f.r[0x40/4] & (1 << 16), 0);
+            assert_eq!(f.writes.len(), 1);
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn arming_rejects_root_drift_after_enable_and_retains_exposure() {
+        struct Drift { inner: Fake }
+        impl MsiConfig for Drift {
+            fn read(&mut self, o: u8) -> Option<u32> { self.inner.read(o) }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, o: u8, v: u16) -> bool {
+                assert!(self.inner.write16(o, v));
+                self.inner.r[0x34/4] = 0;
+                true
+            }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            f.writes.clear();
+            let mut bus = Drift { inner: f };
+            let mut arm = MsiArming::new();
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::Readback));
+            assert!(arm.requires_quarantine());
+            assert!(!arm.armed());
+            assert_eq!(bus.inner.writes.len(), 1);
+        }
+    }
+
+    #[test]
+    fn containment_rejects_root_drift_before_write_and_retains_exposure() {
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            f.r[0x34/4] = 0;
+            assert_eq!(arm.disable_exposed(&mut f, ID, cap, || true),
+                Err(MsiStageError::State));
+            assert!(f.writes.is_empty());
+            assert_ne!(f.r[0x40/4] & (1 << 16), 0);
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn containment_rejects_root_drift_during_second_authority_observation() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, detached: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                if o == 0x34 && self.detached.get() { return Some(0); }
+                self.inner.read(o)
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("detached capability write") }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            let detached = Cell::new(false);
+            let mut bus = Drift { inner: f, detached: &detached };
+            let mut checks = 0;
+            assert_eq!(arm.disable_exposed(&mut bus, ID, cap, || {
+                checks += 1;
+                if checks == 2 { detached.set(true); }
+                true
+            }), Err(MsiStageError::State));
+            assert_eq!(checks, 2);
+            assert!(bus.inner.writes.is_empty());
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn containment_rejects_final_authority_readback_drift() {
+        use core::cell::Cell;
+        struct Drift<'a> { inner: Fake, detached: &'a Cell<bool> }
+        impl MsiConfig for Drift<'_> {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                if o == 0x34 && self.detached.get() { return Some(0); }
+                self.inner.read(o)
+            }
+            fn write32(&mut self, o: u8, v: u32) -> bool { self.inner.write32(o, v) }
+            fn write16(&mut self, o: u8, v: u16) -> bool { self.inner.write16(o, v) }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut arm = MsiArming::new();
+            arm.arm(&mut f, ID, cap, msg(), || true).unwrap();
+            f.writes.clear();
+            let detached = Cell::new(false);
+            let mut bus = Drift { inner: f, detached: &detached };
+            let mut checks = 0;
+            assert_eq!(arm.disable_exposed(&mut bus, ID, cap, || {
+                checks += 1;
+                if checks == 4 { detached.set(true); }
+                true
+            }), Err(MsiStageError::Readback));
+            assert_eq!(checks, 4);
+            assert_eq!(bus.inner.writes.len(), 1);
+            assert!(arm.requires_quarantine());
+        }
+    }
+
+    #[test]
+    fn arming_failed_bus_write_retains_exposure() {
+        struct AmbiguousWrite { inner: Fake }
+        impl MsiConfig for AmbiguousWrite {
+            fn read(&mut self, o: u8) -> Option<u32> { self.inner.read(o) }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, o: u8, v: u16) -> bool {
+                assert!(self.inner.write16(o, v));
+                false
+            }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            f.writes.clear();
+            let mut bus = AmbiguousWrite { inner: f };
+            let mut arm = MsiArming::new();
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::Io));
+            assert!(arm.requires_quarantine());
+            assert!(!arm.armed());
+            assert_ne!(bus.inner.r[0x40/4] & (1 << 16), 0);
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
+            assert_eq!(bus.inner.writes.len(), 1);
+        }
+    }
+
+    #[test]
+    fn arming_rejects_payload_drift_before_enable() {
+        struct Drift { inner: Fake, headers: usize }
+        impl MsiConfig for Drift {
+            fn read(&mut self, o: u8) -> Option<u32> {
+                let v = self.inner.read(o);
+                if o == 0x40 {
+                    self.headers += 1;
+                    if self.headers == 3 { self.inner.r[0x44/4] ^= 4; }
+                }
+                v
+            }
+            fn write32(&mut self, _: u8, _: u32) -> bool { panic!("unexpected write") }
+            fn write16(&mut self, _: u8, _: u16) -> bool { panic!("unexpected enable") }
+        }
+        for wide in [false, true] {
+            let mut f = Fake::new(wide);
+            let cap = MsiCapability::discover(&mut f, ID).unwrap();
+            cap.stage(&mut f, ID, msg(), || true).unwrap();
+            let mut bus = Drift { inner: f, headers: 0 };
+            let mut arm = MsiArming::new();
+            assert_eq!(arm.arm(&mut bus, ID, cap, msg(), || true), Err(MsiStageError::State));
+            assert!(!arm.requires_quarantine());
+            assert!(!arm.armed());
+        }
+    }
+
     const ID:u32=0x11e81234;
     struct Fake{r:[u32;64],writes:Vec<(u8,u8,u32)>,bad:bool,root_drift:bool,root_reads:u32}
     impl Fake{fn new(wide:bool)->Self{let mut r=[0;64];r[0]=ID;r[1]=1<<20;r[0x34/4]=0x40;
@@ -352,6 +792,18 @@ mod msi_stage_tests{
             let mut a=MsiArming::new();assert_eq!(a.arm(&mut f,ID,c,msg(),||true),Ok(()));
             assert!(a.armed());assert_eq!(f.writes,[(0x42,16,u32::from(c.control|1))]);
             assert_eq!(a.arm(&mut f,ID,c,msg(),||true),Err(MsiStageError::State));
+        }
+    }
+    #[test]fn staged_witness_rejects_drift_without_writes(){
+        for wide in [false,true]{
+            let mut f=Fake::new(wide);let p=MsiCapability::discover(&mut f,ID).unwrap();
+            p.stage(&mut f,ID,msg(),||true).unwrap();f.writes.clear();
+            assert_eq!(p.verify_staged(&mut f,ID,msg(),||true),Ok(()));
+            let mut checks=0;
+            assert_eq!(p.verify_staged(&mut f,ID,msg(),||{checks+=1;checks==1}),Err(MsiStageError::Readback));
+            f.r[0x44/4]^=4;
+            assert_eq!(p.verify_staged(&mut f,ID,msg(),||true),Err(MsiStageError::Readback));
+            assert!(f.writes.is_empty());
         }
     }
     #[test]fn stage_both_layouts_never_enables_msi(){
