@@ -133,12 +133,17 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
         return None;
     }
     let result=op(va);
+    // Contain a callback that violates the interrupt contract before teardown.
+    // CLI cannot undo interrupts already delivered during the callback.
+    let callback_flags: u64;
+    unsafe { asm!("pushfq; pop {}; cli", out(reg) callback_flags); }
     // Reject leaf drift during the callback as well as before exposure.
     // This is a local readback witness, not a remote shootdown guarantee.
     let intact = unsafe { core::ptr::read_volatile(pte) }
         & !((1u64 << 5) | (1u64 << 6)) == expected;
     drop(mapping);
-    if !intact || unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
+    if callback_flags & (1 << 9) != 0 || !intact ||
+        unsafe { core::ptr::read_volatile(pte) } != 0 { return None; }
     // The callback must not leave maskable interrupts enabled while the
     // shared fixture lease is being released.
     let final_flags: u64;
