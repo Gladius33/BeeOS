@@ -129,6 +129,8 @@ fn fixture_mmio<T>(map:&memory::MemoryMap<'_>,base:u64,span:u64,op:impl FnOnce(u
     impl Drop for ScratchMapping {
         fn drop(&mut self) {
             unsafe {
+                // Keep teardown non-interruptible even on an unwind path.
+                asm!("cli", options(nostack));
                 core::ptr::write_volatile(self.pte, 0);
                 asm!("invlpg [{}]; mfence; wbinvd; mfence",in(reg)self.va,options(nostack,preserves_flags));
             }
